@@ -30,33 +30,32 @@ arboard.workspace = true
 notify.workspace = true
 unicode-segmentation.workspace = true
 roxmltree.workspace = true
-tempfile = "3"
-# SHA-256：核对下载的远端服务进程（remote/programs.rs）和 Windows 的更新包。签名库已经带着这个
-# 包，版本与它保持一致。
-sha2 = { version = "0.10", default-features = false }
+tempfile.workspace = true
+# SHA-256：核对下载的远端服务进程（remote/programs.rs）和 Windows 的更新包。
+sha2.workspace = true
 
 # 全局分配器（large_alloc.rs，仅 macOS）的 mmap、munmap，测量（bench.rs）的 getrusage。
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
+objc2.workspace = true
 # 打开、保存面板的完成回调是 Objective-C block。
-block2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
+block2.workspace = true
+objc2-core-foundation = { workspace = true, features = ["std", "CFCGTypes", "objc2"] }
 # 钥匙串中保存 Git 凭据（credentials/macos.rs）。2.x 与 arboard、winit 共用 core-foundation 0.9。
-security-framework = { version = "2.11", default-features = false }
+security-framework.workspace = true
 
 # 其他 Unix 平台：选择文件的面板通过 XDG 桌面门户（D-Bus），见 portal.rs。
 # Wayland 上凭激活令牌把已有窗口切到前台（xdg-activation，见 wayland.rs），接入 winit 的
 # Wayland 连接；这三个库和所需特性都已由 winit 引入，不增加依赖。
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
-wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+zbus.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
 # X11 上拖文件进来时查询鼠标位置（`XQueryPointer`，见 x11.rs）；winit 已引入，不增加依赖。
-x11-dl = "2.21"
+x11-dl.workspace = true
 # 解码窗口图标 `winc.ico` 里的 256 像素 PNG（见 `lifecycle/window_icon.rs`）；已是工作区依赖。
 png.workspace = true
 # Wayland 会话：通过 data-control 协议（ext 或 wlr）直接读写 Wayland 剪贴板。不开时 arboard 只走
@@ -68,9 +67,9 @@ arboard = { workspace = true, features = ["wayland-data-control"] }
 # 回收站（`SHFileOperationW`）、滚轮设置（`SystemParametersInfoW`）等系统接口；版本与 `rfd` 保持
 # 一致，避免重复链接同一个库。
 [target.'cfg(windows)'.dependencies]
-rfd = { version = "0.15", default-features = false }
+rfd.workspace = true
 # 跳转列表、拖出文件等 COM 接口；版本与 winc-preview 保持一致。
-windows = { version = "0.62", default-features = false, features = [
+windows = { workspace = true, features = [
     "std",
     "Win32_Foundation",
     "Win32_System_Com",
@@ -83,7 +82,7 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_UI_Shell_PropertiesSystem",
 ] }
 # 实现拖放来源（`IDropSource`）的 `#[implement]` 宏引用此包；版本随 `windows`。
-windows-core = { version = "0.62", default-features = false }
+windows-core.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -113,7 +112,7 @@ windows-sys = { workspace = true, features = [
 # macOS 的 Sparkle 同一把密钥），读 appcast。网络请求交给系统的 curl、wget，不带 TLS 实现。
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 arboard = { workspace = true, features = ["image-data"] }
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek.workspace = true
 
 [dev-dependencies]
 winc-backend = { workspace = true, features = ["test-support"] }

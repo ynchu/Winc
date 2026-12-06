@@ -3464,7 +3464,7 @@ dependencies = [
  "gif",
  "image-webp",
  "memchr",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "png",

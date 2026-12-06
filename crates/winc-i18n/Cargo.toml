@@ -17,5 +17,5 @@ sys-locale.workspace = true
 workspace = true
 
 [dev-dependencies]
-# 测试遍历语言包的语法树，比较各语言的消息 id 和参数；版本与 fluent-bundle 依赖的一致。
-fluent-syntax = "0.12"
+# 测试遍历语言包的语法树，比较各语言的消息 id 和参数。
+fluent-syntax.workspace = true
