@@ -165,7 +165,13 @@ impl Layout {
         let splitter = Rect::new(visible_w - 3.0, 0.0, splitter_w, body_h);
 
         // 编辑区卡片从侧栏卡片右侧的间距之后开始；侧栏隐藏时与窗口左边缘相隔 `ISLAND_MARGIN`。
-        let main_x = (visible_w + ISLAND_GAP / 2.0).max(m);
+        // 不能写成 `max(visible_w + ISLAND_GAP / 2.0, m)`：`ISLAND_MARGIN` 小于半个间距时，
+        // 侧栏完全隐藏后左边仍会留下半个间距，与右边、上边不对称。
+        let main_x = if visible_w > 0.0 {
+            visible_w + ISLAND_GAP / 2.0
+        } else {
+            m
+        };
         let main_w = (width - m - main_x).max(0.0);
         let top_bar = Rect::new(main_x, m, main_w, TOP_BAR);
 

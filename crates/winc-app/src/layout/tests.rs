@@ -3,6 +3,16 @@
 use super::*;
 
 #[test]
+fn a_hidden_sidebar_leaves_the_editor_at_the_island_margin() {
+    use crate::theme::{ISLAND_MARGIN, STATUS_HEIGHT};
+
+    let l = Layout::compute(800.0, 600.0, 300.0, 0.0, 0, 0, 40.0, STATUS_HEIGHT);
+
+    assert_eq!(l.editor.x, ISLAND_MARGIN);
+    assert_eq!(l.editor.right(), l.window.right() - ISLAND_MARGIN);
+}
+
+#[test]
 fn hit_takes_the_first_region_under_the_point() {
     let regions = [
         (Rect::new(0.0, 0.0, 10.0, 10.0), 'a'),

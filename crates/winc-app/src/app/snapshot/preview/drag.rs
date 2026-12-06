@@ -419,7 +419,8 @@ fn list_items_survive_a_narrow_or_hidden_preview() {
     let (mut app, dir) = drag_doc("md-list-narrow", "- 甲\n- 乙\n");
     app.panels.sidebar.visible = false;
     app.panels.sidebar.motion = None;
-    app.frame.renderer = Some(offscreen(&app, (150.0, 400.0), SCALE));
+    // 去掉窗口留白后，同样宽的窗口给预览留下的正文更宽；窗口收窄到仍低于 64 逻辑像素。
+    app.frame.renderer = Some(offscreen(&app, (130.0, 400.0), SCALE));
     app.relayout();
     paint(&mut app);
     assert!(app.preview.markdown.layout.as_ref().unwrap().width() < 64.0);
