@@ -36,7 +36,7 @@ cpui-icons = "0.1"
 
 # 只把 LF、CR、CRLF 当换行。默认的 `unicode_lines` 还认 VT、FF、U+0085、U+2028、U+2029，
 # 行号会和编译器、git、grep 报的对不上（C 和 Python 源码里常见分页符 FF）。
-ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
+ropey = { version = "1", default-features = false, features = ["simd", "cr_lines"] }
 unicode-segmentation = "1"
 # 泰文、老挝文、高棉文、缅甸文的词边界（Markdown 预览按词折行）。词典随程序发布，约 1.1 MB。
 icu_segmenter = { version = "2", default-features = false, features = ["compiled_data"] }
@@ -46,16 +46,16 @@ swash = "0.2"
 memmap2 = "0.9"
 memchr = "2"
 # Windows API，各 crate 共用一个版本（与 `softbuffer` 相同）。
-windows-sys = "0.59"
+windows-sys = "0.101"
 # 只开 Unicode 大小写和 \w \d \s，不带 \p{..} 的 Unicode 属性表，二进制小约 250 KB。
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 # 查找里 `regex` 不支持的环视（`(?=…)`、`(?<=…)`）和反向引用（`\1`）由它匹配。
 # 它建立在 `regex` 的底层实现之上，Unicode 表与上面一样不带全。
-fancy-regex = { version = "0.19.2", default-features = false, features = ["std", "perf", "variable-lookbehinds"] }
+fancy-regex = { version = "0.21", default-features = false, features = ["std", "perf", "variable-lookbehinds"] }
 # 语法高亮的规则在构建期编译成 DFA，运行时只做查表匹配。
-regex-automata = { version = "0.4.18", default-features = false, features = ["std", "dfa-search"] }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "dfa-search"] }
 # 规则数据中的 DFA 按 deflate 压缩，语言首次使用时解压；本来就在依赖树里（`png` 使用它）。
-miniz_oxide = "0.9.1"
+miniz_oxide = "0.9"
 arboard = { version = "3", default-features = false }
 # 全局搜索遍历目录：遵守 .gitignore、.ignore 和全局忽略规则（`ripgrep` 使用的规则集）。
 ignore = "0.4"
@@ -64,12 +64,12 @@ ignore = "0.4"
 libc = "0.2"
 # 终端的 VT 序列切分（VT 解析状态机），只有辅助进程 winc-pty 用到。
 vte = { version = "0.15", default-features = false, features = ["std"] }
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 # 语言服务器登记的文件监视模式（LSP 的 glob）；本来就在依赖树里（`ignore` 使用它）。
 globset = { version = "0.4", default-features = false }
 # 不是 UTF-8 的文件（GBK、Big5、Shift JIS、UTF-16……）的编解码和按内容猜编码。
 encoding_rs = "0.8"
-chardetng = "0.1"
+chardetng = "1"
 # 图片预览：PNG、JPEG、GIF、WebP 的解码，纯 Rust，各平台一样
 # （BMP、ICO 自己解，SVG 用 swash 里的 zeno 画）。
 # macOS 上要缩小的 JPEG 例外，交给系统的 ImageIO 按目标大小解码
@@ -79,7 +79,7 @@ zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 gif = { version = "0.14", default-features = false, features = ["std"] }
 image-webp = "0.2"
 # SVG 预览：XML 解析；路径光栅化用 swash 里本来就有的 zeno。
-roxmltree = "0.20"
+roxmltree = "0.21"
 # Markdown 预览：CommonMark 加 GitHub 的扩展（表格、任务列表、删除线），纯 Rust 实现，解析速度快；
 # 不要默认的 HTML 输出和命令行参数解析。
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -93,9 +93,9 @@ sys-locale = "0.3"
 # 后写后整体替换的文件（远端服务进程、导入主题）和测试用的临时目录（winc-app）。
 tempfile = "3"
 # SHA-256：核对下载的远端服务进程和 Windows 的更新包；签名库已经带着这个包，版本与它保持一致。
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 # 应用内更新包的 Ed25519 签名（与 macOS 的 Sparkle 同一把密钥）。
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false }
 # Fluent 语言包的语法树，winc-i18n 的测试遍历各语言的消息 id 和参数时使用。
 fluent-syntax = "0.12"
 
@@ -114,19 +114,19 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGPDFDocument",
     "CGPDFPage",
 ] }
-security-framework = { version = "2.11", default-features = false }
+security-framework = { version = "3", default-features = false }
 
 # 其他 Unix 平台：XDG 桌面门户、Wayland 激活与剪贴板、X11 查询。
-zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 x11-dl = "2.21"
 
 # Windows：系统文件对话框、WinRT 和 COM 接口。
-rfd = { version = "0.15", default-features = false }
-windows = { version = "0.62", default-features = false }
-windows-core = { version = "0.62", default-features = false }
+rfd = { version = "0.18", default-features = false }
+windows = { version = "0.101", default-features = false }
+windows-core = { version = "0.101", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

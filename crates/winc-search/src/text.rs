@@ -292,11 +292,11 @@ fn decode_in<'a>(bytes: &'a [u8], region: Option<&str>) -> Decoded<'a> {
 }
 
 fn guess_legacy(sample: &[u8], last: bool, region: Option<&str>) -> &'static encoding_rs::Encoding {
-    let mut detector = chardetng::EncodingDetector::new();
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     // 样本截在文件中间时，末尾可能是不完整的多字节字符：只在样本到达文件末尾时告知输入已
     // 结束，否则正确的编码会因末尾的半个字符被排除。
     detector.feed(sample, last);
-    let guess = detector.guess(region.map(str::as_bytes), false);
+    let guess = detector.guess(region.map(str::as_bytes), chardetng::Utf8Detection::Deny);
     // `encoding_rs` 的 GBK 解码器与 GB18030 相同（识别四字节扩展），编码器却只能写出 GBK 的
     // 两字节形式：猜成 GBK 的文件含四字节字符（emoji、生僻字）时保存会被拒绝，记成 GB18030
     // 才能写回。

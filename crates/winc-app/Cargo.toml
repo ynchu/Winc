@@ -82,7 +82,7 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_PropertiesSystem",
 ] }
 # 实现拖放来源（`IDropSource`）的 `#[implement]` 宏引用此包；版本随 `windows`。
-windows-core.workspace = true
+windows-core = { workspace = true, features = ["proc-macros"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

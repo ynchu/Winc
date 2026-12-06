@@ -277,12 +277,12 @@ fn encoding_from_dir(inputs: &[&[u8]], dir: &Path) -> Option<&'static encoding_r
 
 /// 用 `chardetng` 对非 ASCII 的 `Input:` 路径猜测本地编码。
 fn guess_encoding(inputs: &[&[u8]], region: Option<&str>) -> &'static encoding_rs::Encoding {
-    let mut detector = chardetng::EncodingDetector::new();
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     for (i, path) in inputs.iter().enumerate() {
         detector.feed(path, false);
         detector.feed(b"\n", i + 1 == inputs.len());
     }
-    let guess = detector.guess(region.map(str::as_bytes), false);
+    let guess = detector.guess(region.map(str::as_bytes), chardetng::Utf8Detection::Deny);
     if guess == encoding_rs::GBK {
         encoding_rs::GB18030
     } else {

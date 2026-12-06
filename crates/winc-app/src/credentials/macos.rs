@@ -2,7 +2,7 @@
 
 use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
 use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
+    PasswordOptions, delete_generic_password, generic_password, set_generic_password,
 };
 
 pub(super) fn available() -> bool {
@@ -10,7 +10,7 @@ pub(super) fn available() -> bool {
 }
 
 pub(super) fn get(service: &str, name: &str) -> Option<String> {
-    let secret = get_generic_password(service, name).ok()?;
+    let secret = generic_password(PasswordOptions::new_generic_password(service, name)).ok()?;
     String::from_utf8(secret).ok()
 }
 
