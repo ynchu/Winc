@@ -2,7 +2,7 @@
 
 use super::sidebar::git_color;
 use super::*;
-use crate::app::TabHit;
+use crate::app::{StatusItem, TabHit};
 
 /// 绘制顶栏：底色与编辑区相同，与下方的代码区之间不绘制分隔线。
 ///
@@ -15,7 +15,7 @@ pub(in crate::view) fn draw_top_bar(app: &mut App, frame: &mut Frame<'_>) {
 ///
 /// 和顶栏上其他按钮一样，悬停时铺浅色；关闭按钮悬停时铺错误色、图标换成白色，提示点击会
 /// 关掉窗口。终端面板在右边时按钮落在它的标签栏上。
-pub(in crate::view) fn draw_window_controls(app: &App, frame: &mut Frame<'_>) {
+pub(in crate::view) fn draw_window_controls(app: &mut App, frame: &mut Frame<'_>) {
     use crate::app::WindowControl;
     if app.layout.controls.w <= 0.0 {
         return;
@@ -41,6 +41,16 @@ pub(in crate::view) fn draw_window_controls(app: &App, frame: &mut Frame<'_>) {
             }
             WindowControl::Close => icons::close(frame, at, 9.0, color, button),
         }
+    }
+
+    // 设置按钮：在最小化按钮左边，悬停时和窗口按钮一样铺浅色。
+    if app.layout.settings.w > 0.0 {
+        let button = app.layout.settings;
+        let hovered = app.pointer.hover == Hover::Status(StatusItem::Settings);
+        draw_button(frame, p, button, window, hovered, false);
+        let color = if hovered { p.text } else { p.text_muted };
+        icons::gear(frame, center(button), color, button);
+        app.hits.status.push((button, StatusItem::Settings));
     }
 }
 

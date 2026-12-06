@@ -697,9 +697,15 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>, card: Rect) {
     } else {
         tab_start
     };
-    let controls = app.layout.controls;
-    let end = if controls.w > 0.0 && overlaps_header(controls) && controls.x < header.right() {
-        controls.x - TAB_GAP
+    // 右侧让给顶栏右端的设置按钮和窗口按钮；设置按钮紧挨在窗口按钮左边，让出它就同时
+    // 让出了两者。没有设置按钮时（不绘制标题栏、全屏）退回窗口按钮。
+    let reserved = if app.layout.settings.w > 0.0 {
+        app.layout.settings
+    } else {
+        app.layout.controls
+    };
+    let end = if reserved.w > 0.0 && overlaps_header(reserved) && reserved.x < header.right() {
+        reserved.x - TAB_GAP
     } else {
         header.right()
     };

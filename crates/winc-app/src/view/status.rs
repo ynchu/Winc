@@ -430,14 +430,17 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
     let mut right = bar.right() - 14.0;
     let mut status_hits = Vec::new();
 
-    // 最右边始终是设置按钮，不随模块和当前文档变化：悬停时与其他可点击项一样铺按钮底色。
-    let item = StatusItem::Settings;
-    let (pill, center) = icon_slot(bar, &mut right, GEAR_INK, 1.0);
-    let hovered = app.pointer.hover == Hover::Status(item);
-    draw_button(frame, p, pill, bar, hovered, false);
-    let color = if hovered { p.text } else { p.text_muted };
-    icons::gear(frame, center, color, bar);
-    status_hits.push((pill, item));
+    // 应用绘制标题栏时，设置按钮在顶栏右端的最小化按钮旁（见 `place_window_controls`）；
+    // 其余平台（macOS 原生标题栏）仍放在状态栏最右边。
+    if app.layout.settings.w <= 0.0 {
+        let item = StatusItem::Settings;
+        let (pill, center) = icon_slot(bar, &mut right, GEAR_INK, 1.0);
+        let hovered = app.pointer.hover == Hover::Status(item);
+        draw_button(frame, p, pill, bar, hovered, false);
+        let color = if hovered { p.text } else { p.text_muted };
+        icons::gear(frame, center, color, bar);
+        status_hits.push((pill, item));
+    }
 
     // 终端模块开着时左边是终端面板的开关：悬停时与其他可点击项一样铺按钮底色，面板开着时图标亮、
     // 保存时灰。面板保存、后台有命令结束了时右上角一个小点（失败了是红的），和标签上的一样。开关模
@@ -888,7 +891,9 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
 
     app.status.motion = motion;
     app.hits.crumbs = hits;
-    app.hits.status = status_hits;
+    // 顶栏的窗口按钮画在状态栏之前，设置按钮的命中已经写进 `hits.status`；这里只追加状态栏
+    // 自己的项，不能覆盖。每帧开头的 `hits.clear()` 保证不会累积上一帧的数据。
+    app.hits.status.extend(status_hits);
 }
 
 /// 在状态栏所在的一行绘制 Vim 模式的命令行或查找：开头是 `:`、`/` 或 `?`，其后是输入框。
@@ -911,9 +916,11 @@ fn draw_command_line(app: &mut App, frame: &mut Frame<'_>) {
     if caret.is_some() {
         app.ime.cursor = caret;
     }
-    // 状态栏的各项没有绘制，不可点击。
+    // 状态栏的各项没有绘制，不可点击；顶栏的设置按钮仍然显示，保留它的命中。
     app.hits.crumbs = Vec::new();
-    app.hits.status = Vec::new();
+    app.hits
+        .status
+        .retain(|(_, item)| *item == StatusItem::Settings);
 }
 
 /// 状态栏上的分支：分支名（分离头指针时是提交号），和上游有差异时加上落后的 `↓N`、领先的

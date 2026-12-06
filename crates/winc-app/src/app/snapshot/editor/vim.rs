@@ -938,3 +938,32 @@ fn jumping_to_a_target_keeps_normal_mode() {
     assert_eq!(selection(&app), Selection::new(6, 10));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 命令行打开时状态栏被输入条占用，但顶栏的设置按钮仍然显示，也仍然可以点击。
+#[test]
+fn settings_button_stays_clickable_while_the_vim_command_line_is_open() {
+    let (mut app, dir) = vim_app("vim-settings-button", "one\ntwo\n");
+    app.window.controls = true;
+    app.relayout();
+    paint(&mut app);
+    let settings = app.layout.settings;
+    assert!(settings.w > 0.0, "应用绘制标题栏时应有设置按钮");
+
+    keys(&mut app, ":");
+    paint(&mut app);
+    assert!(app.vim_prompt_open());
+    let hit = app
+        .hits
+        .status
+        .iter()
+        .find(|(_, item)| *item == StatusItem::Settings)
+        .map(|(rect, _)| *rect);
+    assert_eq!(hit, Some(settings), "命令行打开时设置按钮仍应可点击");
+
+    click(
+        &mut app,
+        (settings.x + settings.w / 2.0, settings.y + settings.h / 2.0),
+    );
+    assert!(app.settings.open);
+    let _ = std::fs::remove_dir_all(&dir);
+}

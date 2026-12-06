@@ -112,6 +112,11 @@ impl App {
         if self.window.controls {
             client.extend(self.window_control_rects().map(|(r, _)| r));
         }
+        // 设置按钮只由布局决定，不依赖上一帧的 `hits.status`：窗口刚改大小、还没重绘时，
+        // 系统命中测试也要把它当客户区。
+        if l.settings.w > 0.0 {
+            client.push(l.settings);
+        }
         client.extend(self.tab_bar_controls());
         client.extend(self.background_tab_controls());
         client.extend(self.pane_divider_grips());

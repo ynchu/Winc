@@ -361,3 +361,45 @@ fn native_touch_caption_matches_application_targets() {
     verify(&app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 第一帧绘制之前，顶栏的设置按钮也应列入客户区，不能只靠上一帧的 `hits`。
+#[test]
+fn caption_controls_include_the_settings_button_before_the_first_frame() {
+    let mut app = document();
+    app.window.controls = true;
+    app.relayout();
+    assert!(app.layout.settings.w > 0.0, "应用绘制标题栏时应有设置按钮");
+    assert!(
+        app.caption_controls().contains(&app.layout.settings),
+        "第一帧之前设置按钮也应列入客户区"
+    );
+}
+
+/// 终端面板在右侧时，标题栏给顶栏的设置按钮让出位置，收起按钮不被盖住。
+#[test]
+fn terminal_header_leaves_room_for_the_settings_button() {
+    let mut app = document();
+    app.window.controls = true;
+    app.config.terminal_enabled = Some(true);
+    app.terminal.primary.open = true;
+    app.terminal
+        .tabs
+        .push(crate::app::terminal::TermTab::new(1, app.terminal_size()));
+    app.config.terminal_right = Some(true);
+    app.relayout();
+    paint(&mut app);
+
+    assert!(app.layout.settings.w > 0.0, "应用绘制标题栏时应有设置按钮");
+    let hide = app
+        .hits
+        .terminal
+        .iter()
+        .find(|(_, hit)| *hit == crate::app::terminal::HeaderHit::Hide)
+        .expect("终端标题栏应有收起按钮")
+        .0;
+    assert!(
+        hide.right() <= app.layout.settings.x,
+        "收起按钮 {hide:?} 与设置按钮 {:?} 重叠",
+        app.layout.settings
+    );
+}

@@ -70,13 +70,17 @@ impl App {
     pub(in crate::app) fn place_window_controls(&mut self) {
         let l = &mut self.layout;
         l.controls = Rect::default();
+        l.settings = Rect::default();
         if !self.window.controls || self.window.fullscreen {
             return;
         }
         let top = ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0;
         let right = l.window.right() - ISLAND_MARGIN - 6.0;
         l.controls = Rect::new(right - WINDOW_CONTROLS_W, top, WINDOW_CONTROLS_W, BUTTON);
-        let end = l.controls.x - TAB_GAP;
+        // 设置按钮紧挨在最小化按钮左边，与窗口按钮之间隔一个 `BUTTON_GAP`。
+        l.settings = Rect::new(l.controls.x - BUTTON_GAP - BUTTON, top, BUTTON, BUTTON);
+        // 标签栏让出设置按钮和窗口按钮的位置。
+        let end = l.settings.x - TAB_GAP;
         if l.tabs.right() > end {
             l.tabs.w = (end - l.tabs.x).max(0.0);
         }
