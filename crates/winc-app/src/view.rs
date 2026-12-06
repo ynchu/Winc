@@ -1305,28 +1305,49 @@ fn draw_curly_underline(
     frame.stroke(&wave, TEXT_LINE_WIDTH, color, clip);
 }
 
-/// 在 `row` 的右端垂直居中绘制快捷键的圆角键帽。
-fn draw_keycap(app: &App, frame: &mut Frame<'_>, row: Rect, key: &str, clip: Rect) {
-    let p = &*app.palette;
-    let key_w = frame.measure(Font::ui(app.fonts.ui_small), key);
-    let h = 20.0;
-    let chip = Rect::new(
-        row.right() - key_w - 14.0,
-        (row.y + (row.h - h) / 2.0).round(),
-        key_w + 14.0,
-        h,
-    );
-    frame.rect_clipped(chip, RADIUS_ROW, p.selected_inactive, clip);
-    let size = app.fonts.ui_small;
-    caps_label(
-        frame,
-        app,
-        size,
-        (chip.x + 7.0, chip),
-        key,
-        p.text_muted,
-        clip,
-    );
+/// 内容列的宽度（逻辑像素）：几处带快捷键的说明页共用，列宽看起来一致。
+pub(in crate::view) const CONTENT_W: f32 = 420.0;
+
+/// 在 `row` 中从 `text_x` 起绘制文案，并在右端绘制快捷键键帽。
+///
+/// 文案为键帽让出宽度，放不下时截短；窗口窄到两者放不下时只显示文案，免得文案和键帽叠在
+/// 一起。
+#[allow(clippy::too_many_arguments)]
+fn row_text_and_keycap(
+    app: &App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    text_x: f32,
+    label: &str,
+    key: Option<String>,
+    color: Color,
+    clip: Rect,
+) {
+    // 键帽的高度、文字两侧留白之和、与文案的间隔、行右端的留白（逻辑像素）。
+    const KEYCAP_H: f32 = 20.0;
+    const KEYCAP_PAD: f32 = 14.0;
+    const GAP: f32 = 8.0;
+    const RIGHT_PAD: f32 = 6.0;
+    let chip = key.as_deref().map(|key| {
+        let key_w = frame.measure(Font::ui(app.fonts.ui_small), key);
+        Rect::new(
+            row.right() - RIGHT_PAD - key_w - KEYCAP_PAD,
+            (row.y + (row.h - KEYCAP_H) / 2.0).round(),
+            key_w + KEYCAP_PAD,
+            KEYCAP_H,
+        )
+    });
+    // 剩下的宽度不足一行字时不再显示键帽，把整行留给文案。
+    let chip = chip.filter(|chip| chip.x - GAP - text_x >= 32.0);
+    let end = chip.map_or(row.right() - RIGHT_PAD, |chip| chip.x - GAP);
+    let label = truncate_end(frame, label, app.fonts.ui, (end - text_x).max(0.0));
+    ui_text(frame, app, text_x, row, &label, color, clip);
+    if let (Some(chip), Some(key)) = (chip, key.as_deref()) {
+        let p = &*app.palette;
+        frame.rect_clipped(chip, RADIUS_ROW, p.selected_inactive, clip);
+        let at = (chip.x + KEYCAP_PAD / 2.0, chip);
+        caps_label(frame, app, app.fonts.ui_small, at, key, p.text_muted, clip);
+    }
 }
 
 /// 固定高亮的调色板：琥珀、蓝、紫、青、粉、绿，按色相错开。

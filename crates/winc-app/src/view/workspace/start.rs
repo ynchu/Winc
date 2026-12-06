@@ -10,8 +10,6 @@ use winc_i18n::t;
 use super::*;
 use crate::app::{Recent, StartAction};
 
-/// 内容列的宽度（逻辑像素）。
-const WIDTH: f32 = 420.0;
 /// 一行的高度（逻辑像素）。
 const ROW: f32 = 32.0;
 /// 小标题的高度（逻辑像素）。
@@ -144,7 +142,7 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         0.0
     };
     let total = title_h + GAP + actions_h + recent_h;
-    let w = WIDTH.min(editor.w - 48.0).max(0.0);
+    let w = CONTENT_W.min(editor.w - 48.0).max(0.0);
     let x = (editor.x + (editor.w - w) / 2.0).round();
     let mut y = (editor.y + ((editor.h - total) / 2.0 - 24.0).max(16.0) + rise).round();
 
@@ -169,10 +167,16 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         let row = Rect::new(x, y, w, ROW);
         draw_row_bg(app, frame, row, action);
         action_icon(app, frame, action, row);
-        ui_text(frame, app, row.x + 36.0, row, label, p.text, editor);
-        if let Some(key) = keymap::shortcut(key) {
-            draw_keycap(app, frame, row.inset(6.0, 0.0), &key, editor);
-        }
+        row_text_and_keycap(
+            app,
+            frame,
+            row,
+            row.x + 36.0,
+            label,
+            keymap::shortcut(key),
+            p.text,
+            editor,
+        );
         app.hits.start.push((row, action));
         y += ROW;
     }
@@ -290,10 +294,16 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         let cy = icon_center_y(app, row, app.fonts.ui);
         icons::search(frame, (row.x + 18.0, cy), 1.0, p.text_muted, editor);
         let label = t!("workspace-recent-more");
-        ui_text(frame, app, row.x + 36.0, row, label, p.text_muted, editor);
-        if let Some(key) = keymap::shortcut(Action::OpenRecent) {
-            draw_keycap(app, frame, row.inset(6.0, 0.0), &key, editor);
-        }
+        row_text_and_keycap(
+            app,
+            frame,
+            row,
+            row.x + 36.0,
+            label,
+            keymap::shortcut(Action::OpenRecent),
+            p.text_muted,
+            editor,
+        );
         app.hits.start.push((row, action));
     }
 }
@@ -395,7 +405,7 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     let title_h = 56.0;
     let rows = SETUP_ROWS * SETUP_ROW;
     let total = title_h + GAP + rows + GAP + SETUP_BUTTON_H;
-    let w = WIDTH.min(clip.w - 48.0).max(0.0);
+    let w = CONTENT_W.min(clip.w - 48.0).max(0.0);
     let x = (clip.x + (clip.w - w) / 2.0).round();
     let top = (clip.y + ((clip.h - total) / 2.0 - 24.0).max(16.0) + rise).round();
     let intro = app.motion.setup_intro.map(|clock| clock.linear());
@@ -551,7 +561,7 @@ fn draw_setup_keys(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     let count = Preset::ALL.len() + sources.len();
     let rows = count as f32 * SETUP_ROW + heading_h;
     let total = title_h + GAP + rows + GAP + SETUP_BUTTON_H;
-    let w = WIDTH.min(clip.w - 48.0).max(0.0);
+    let w = CONTENT_W.min(clip.w - 48.0).max(0.0);
     let x = (clip.x + (clip.w - w) / 2.0).round();
     let mut y = (clip.y + ((clip.h - total) / 2.0 - 24.0).max(16.0) + rise).round();
 
