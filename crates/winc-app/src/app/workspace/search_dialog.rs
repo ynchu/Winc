@@ -13,8 +13,9 @@ mod session;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use cpui_render::Rect;
+use cpui_render::{Font, Rect};
 use winc_editor::{ProjectSearch, Query};
+use winc_i18n::t;
 use winc_syntax::LineState;
 
 use super::global::SEARCH_DELAY;
@@ -38,8 +39,10 @@ const ROW_INSET: f32 = 6.0;
 const TEXT_X: f32 = SIDE - ROW_INSET + crate::app::PICKER_ICON_X;
 /// 关闭按钮里叉的边长（逻辑像素）。
 pub(crate) const CLOSE_MARK: f32 = 7.0;
-/// 范围分段控件中一段的宽度（逻辑像素）。
+/// 范围分段控件中一段的最小宽度（逻辑像素）；文字更宽时按文字加宽。
 const SEGMENT_W: f32 = 72.0;
+/// 范围分段控件中一段里文字左右的留白（逻辑像素）。
+const SEGMENT_PAD: f32 = 8.0;
 /// 预览区上下的留白（逻辑像素）。
 pub(crate) const PREVIEW_PAD: f32 = 4.0;
 /// 边缘上可以拖动改变大小的宽度（逻辑像素）。
@@ -907,7 +910,24 @@ impl App {
     /// 左右两边对齐在 [`SIDE`]：输入框的边框、列表和预览中选中一行的底色、标题的左边和关闭按钮
     /// 里叉的右边；输入的文字、列表和预览的图标在它往里的同一列（[`TEXT_X`]）。顶边到标题行、
     /// 标题行到输入框、输入框到列表都隔 [`INSET`]。
+    ///
+    /// 范围两段的宽度按各自的文字算；文字宽度用渲染器量出，见
+    /// [`Self::search_dialog_parts_with`]。
     pub(crate) fn search_dialog_parts(&self) -> DialogParts {
+        let renderer = self.frame.renderer.as_ref();
+        self.search_dialog_parts_with(&mut |text| {
+            let font = Font::ui(self.fonts.ui_small);
+            renderer.map_or(0.0, |r| r.font_system().measure(font, text))
+        })
+    }
+
+    /// 同 [`Self::search_dialog_parts`]，范围两段中文字的宽度由 `measure` 给出。
+    ///
+    /// 绘制期间渲染器不在 `App` 中，绘制时改用 `frame.measure`，量出相同的结果。
+    pub(crate) fn search_dialog_parts_with(
+        &self,
+        measure: &mut dyn FnMut(&str) -> f32,
+    ) -> DialogParts {
         use crate::app::PICKER_PAD;
         use crate::theme::{BUTTON, BUTTON_GAP, DIALOG_GAP};
         let card = self.search_dialog_rect();
@@ -920,25 +940,32 @@ impl App {
         let (x, w) = (card.x + SIDE, (card.w - 2.0 * SIDE).max(0.0));
 
         // 标题行（按住可以拖动）从卡片顶边算起，标题和按钮在离顶边 `INSET` 的一条里；右端从右
-        // 往左：关闭、「在底部显示」、范围。
+        // 往左：关闭、「在底部显示」、范围。范围两段按各自的文字加宽，界面字号较大或译文较长时
+        // 文字不会溢出到相邻的一段上。
         let header = row(card.y, INSET + BUTTON);
         let bar = row(card.y + INSET, BUTTON);
         let button = |right: f32| Rect::new(right - BUTTON, bar.y, BUTTON, BUTTON);
         // 叉的右边对齐在 `SIDE`，按钮的悬停底色伸进边距。
         let close = button(card.right() - SIDE + (BUTTON - CLOSE_MARK) / 2.0);
         let dock = button(close.x - BUTTON_GAP);
-        let track_w = SEGMENT_W * 2.0 + 4.0;
+        let labels = [
+            t!("workspace-search-scope-project"),
+            t!("workspace-search-scope-directory"),
+        ];
+        let segment_w =
+            labels.map(|label| (measure(label) + 2.0 * SEGMENT_PAD).ceil().max(SEGMENT_W));
+        let track_w = segment_w[0] + segment_w[1] + 4.0;
         let track = Rect::new(
             dock.x - 8.0 - track_w,
             bar.y + (bar.h - FIELD_H) / 2.0,
             track_w,
             FIELD_H,
         );
-        let segment = |i: f32| {
-            let x = track.x + 2.0 + i * SEGMENT_W;
-            Rect::new(x, track.y + 2.0, SEGMENT_W, track.h - 4.0)
-        };
-        let scopes = [segment(0.0), segment(1.0)];
+        let segment = |x: f32, w: f32| Rect::new(x, track.y + 2.0, w, track.h - 4.0);
+        let scopes = [
+            segment(track.x + 2.0, segment_w[0]),
+            segment(track.x + 2.0 + segment_w[0], segment_w[1]),
+        ];
 
         // 查询框内靠右依次是三个开关和「过滤」，都是正方形。
         let query_row = Rect::new(x, bar.bottom() + DIALOG_GAP, w, FIELD_H);

@@ -34,7 +34,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 /// 沿用侧栏搜索、设置和表单对话框的样式，结果列表与跳转到定义的列表相同。
 fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
     let context = app.search_dialog_context();
-    let parts = app.search_dialog_parts();
+    let size = app.fonts.ui_small;
+    let parts = app.search_dialog_parts_with(&mut |text| frame.measure(Font::ui(size), text));
     let p = &*app.palette;
     let card = parts.card;
     draw_card(frame, p, card, RADIUS_CARD, p.editor_bg);
@@ -225,7 +226,10 @@ fn draw_scopes(app: &App, frame: &mut Frame<'_>, parts: &DialogParts) {
         };
         let w = frame.measure(Font::ui(app.fonts.ui_small), label);
         let at = (rect.x + (rect.w - w) / 2.0).round();
-        ui_text_small(frame, app, at, *rect, label, color, card);
+        // 横向只画在本段里：两段相抵时也不会画到相邻的一段上。纵向仍用卡片的高度，字号较大时
+        // 伸出段矩形的下伸部分（j、y 的尾巴）不会被裁掉。
+        let clip = Rect::new(rect.x, card.y, rect.w, card.h);
+        ui_text_small(frame, app, at, *rect, label, color, clip);
     }
 }
 
@@ -257,7 +261,7 @@ fn dock_tip(app: &App) -> String {
 
 /// 返回对话框、底部面板「搜索」标签和位置浮窗中悬停处的提示：按钮的名称和快捷键，「目录」是
 /// 目录的相对路径。
-pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
+pub(in crate::view) fn tooltip(app: &App, frame: &mut Frame<'_>) -> Option<(Rect, String)> {
     use crate::keymap::{KeyCode, Mods, Os, Stroke};
     use crate::layout::{SearchButton, TIP_KEY};
     let part = match app.pointer.hover {
@@ -273,7 +277,8 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         Hover::SearchDialog(part) => part,
         _ => return None,
     };
-    let parts = app.search_dialog_parts();
+    let size = app.fonts.ui_small;
+    let parts = app.search_dialog_parts_with(&mut |text| frame.measure(Font::ui(size), text));
     let d = &app.search_dialog;
     let stroke = |key, mods| Stroke { key, mods }.label(Os::CURRENT);
     match part {

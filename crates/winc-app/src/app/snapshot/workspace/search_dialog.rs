@@ -398,6 +398,36 @@ fn the_search_dialog_filters_by_mask_and_directory() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 回归：范围的两段按各自的文字加宽，界面字号较大或译文较长时两段不重叠；文字短时仍保持原来的
+/// 宽度。
+#[test]
+fn the_search_scopes_widen_with_their_labels() {
+    let dir = search_folder("search-scope-width");
+    let mut app = app_with(&dir, false);
+    paint(&mut app);
+    let layout = |app: &App, per_char: f32| {
+        app.search_dialog_parts_with(&mut |text| text.len() as f32 * per_char)
+    };
+    let small = layout(&app, 4.0);
+    let large = layout(&app, 20.0);
+    assert!(
+        large.track.w > small.track.w,
+        "{} 不大于 {}",
+        large.track.w,
+        small.track.w
+    );
+    assert!(large.scopes[0].right() <= large.scopes[1].x);
+    assert!(large.scopes[1].right() <= large.track.right());
+
+    // 用渲染器量：界面字号变大后底槽随之加宽，两段仍不重叠。
+    let before = app.search_dialog_parts().track.w;
+    app.fonts.ui_small = 20.0;
+    let after = app.search_dialog_parts();
+    assert!(after.track.w > before, "{} 不大于 {before}", after.track.w);
+    assert!(after.scopes[0].right() <= after.scopes[1].x);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 比预览区短的文件读一次后留在缓存里，重绘时不再读盘。
 #[test]
 fn a_short_file_preview_is_read_once() {
