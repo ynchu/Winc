@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{PathOp, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 use super::*;
 use crate::app::plugins::{PluginCatalog, ReadDirs};
@@ -159,27 +159,52 @@ fn update_watches(
     if next == *watched {
         return false;
     }
-    // 一次提交全部增减：部分系统上每次增减都要重新建立监视。
-    let mut paths = watcher.paths_mut();
-    let mut now = BTreeMap::new();
+    // 先取消不再需要的监视。目录已经不在了时后端会自行移除，取消会报 `WatchNotFound`；取消失败
+    // 不能挡住随后要登记的新目录，因此只记录错误，继续处理。
+    let mut removals = Vec::new();
+    let mut now = watched.clone();
     for (path, mode) in watched.iter() {
         if next.get(path) == Some(mode) {
-            now.insert(path.clone(), *mode);
-        } else {
-            let _ = paths.remove(path);
+            continue;
         }
+        removals.push(PathOp::unwatch(path.clone()));
+        now.remove(path);
     }
+    if !removals.is_empty()
+        && let Err(error) = watcher.update_paths(removals)
+    {
+        eprintln!("winc: {error}");
+    }
+    // 一次提交全部新增：部分系统上每次增减都要重新建立监视，批量的代价与目录的多少无关。递归模式
+    // 变了的路径上面已经去掉，这里按新的模式重新登记。
+    let mut added = Vec::new();
+    let mut ops = Vec::new();
     for (path, mode) in &next {
         if now.contains_key(path) {
             continue;
         }
-        match paths.add(path, *mode) {
-            Ok(()) => drop(now.insert(path.clone(), *mode)),
-            Err(error) => eprintln!("winc: {error}"),
-        }
+        ops.push(match mode {
+            RecursiveMode::Recursive => PathOp::watch_recursive(path.clone()),
+            RecursiveMode::NonRecursive => PathOp::watch_non_recursive(path.clone()),
+        });
+        added.push((path.clone(), *mode));
     }
-    if let Err(error) = paths.commit() {
-        eprintln!("winc: {error}");
+    let applied = if ops.is_empty() {
+        0
+    } else {
+        match watcher.update_paths(ops) {
+            Ok(()) => added.len(),
+            Err(error) => {
+                eprintln!("winc: {error}");
+                // 出错的那一步没有生效：它之前的都已应用，`remaining` 里的还没有尝试。
+                added
+                    .len()
+                    .saturating_sub(error.remaining.len() + usize::from(error.origin.is_some()))
+            }
+        }
+    };
+    for (path, mode) in added.into_iter().take(applied) {
+        now.insert(path, mode);
     }
     let changed = now != *watched;
     *watched = now;

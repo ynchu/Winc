@@ -5,9 +5,10 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use winit::window::Theme;
-use zbus::blocking::proxy::SignalIterator;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::proxy::SignalStream;
+use zbus::{Connection, OwnedVariant, Proxy, Variant};
+
+use crate::portal::next_signal;
 
 /// 外观设置所在的命名空间。
 const NAMESPACE: &str = "org.freedesktop.appearance";
@@ -25,18 +26,18 @@ static ANSWERED: Condvar = Condvar::new();
 /// 在后台读取系统的外观并等待它变化，每次读到都以该外观调用 `changed`；建窗口之前调用一次。
 pub fn watch(changed: impl Fn(Theme) + Send + 'static) {
     std::thread::spawn(move || {
-        let Ok((settings, changes)) = subscribe() else {
+        let Ok((settings, mut changes)) = zbus::block_on(subscribe()) else {
             publish(None);
             return;
         };
-        let theme = read(&settings);
+        let theme = zbus::block_on(read(&settings));
         publish(theme);
         if let Some(theme) = theme {
             changed(theme);
         }
-        for message in changes {
+        while let Some(message) = zbus::block_on(next_signal(&mut changes)) {
             let body = message.body();
-            let Ok((_, _, value)) = body.deserialize::<(&str, &str, Value<'_>)>() else {
+            let Ok((_, _, value)) = body.deserialize::<(&str, &str, Variant<'_>)>() else {
                 continue;
             };
             if let Some(theme) = theme_of(&value) {
@@ -65,32 +66,34 @@ fn publish(theme: Option<Theme>) {
 }
 
 /// 连接会话总线，订阅外观的变化；在读取之前调用。
-fn subscribe() -> zbus::Result<(Proxy<'static>, SignalIterator<'static>)> {
-    let connection = Connection::session()?;
+async fn subscribe() -> zbus::Result<(Proxy<'static>, SignalStream<'static>)> {
+    let connection = Connection::session().await?;
     let settings = Proxy::new(
         &connection,
         "org.freedesktop.portal.Desktop",
         "/org/freedesktop/portal/desktop",
         "org.freedesktop.portal.Settings",
-    )?;
-    let changes =
-        settings.receive_signal_with_args("SettingChanged", &[(0, NAMESPACE), (1, KEY)])?;
+    )
+    .await?;
+    let changes = settings
+        .receive_signal_with_args("SettingChanged", &[(0, NAMESPACE), (1, KEY)])
+        .await?;
     Ok((settings, changes))
 }
 
 /// 读取门户当前的外观；门户不可用或没有该设置时返回 `None`。
-fn read(settings: &Proxy<'_>) -> Option<Theme> {
-    let value: OwnedValue = settings.call("Read", &(NAMESPACE, KEY)).ok()?;
+async fn read(settings: &Proxy<'_>) -> Option<Theme> {
+    let value: OwnedVariant = settings.call("Read", &(NAMESPACE, KEY)).await.ok()?;
     theme_of(&value)
 }
 
 /// `color-scheme` 的取值 `value`（可以套着变体）对应的外观：只有 1 是深色；不是 `u32` 时返回
 /// `None`。
-fn theme_of(value: &Value<'_>) -> Option<Theme> {
+fn theme_of(value: &Variant<'_>) -> Option<Theme> {
     match value {
-        Value::Value(inner) => theme_of(inner),
-        Value::U32(1) => Some(Theme::Dark),
-        Value::U32(_) => Some(Theme::Light),
+        Variant::Variant(inner) => theme_of(inner),
+        Variant::U32(1) => Some(Theme::Dark),
+        Variant::U32(_) => Some(Theme::Light),
         _ => None,
     }
 }

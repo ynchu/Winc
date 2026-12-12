@@ -329,16 +329,20 @@ pub fn reveal_in_file_manager(path: &Path) -> io::Result<()> {
 /// 请桌面的文件管理器打开 `path` 所在的目录并选中 `path`（接口方法 `ShowItems`）。
 #[cfg(all(unix, not(target_os = "macos")))]
 fn show_items(path: &Path) -> zbus::Result<()> {
-    let connection = zbus::blocking::Connection::session()?;
-    let uri = format!("file://{}", crate::trash::encode_path(path));
-    connection.call_method(
-        Some("org.freedesktop.FileManager1"),
-        "/org/freedesktop/FileManager1",
-        Some("org.freedesktop.FileManager1"),
-        "ShowItems",
-        &(vec![uri.as_str()], ""),
-    )?;
-    Ok(())
+    zbus::block_on(async {
+        let connection = zbus::Connection::session().await?;
+        let uri = format!("file://{}", crate::trash::encode_path(path));
+        connection
+            .call_method(
+                Some("org.freedesktop.FileManager1"),
+                "/org/freedesktop/FileManager1",
+                Some("org.freedesktop.FileManager1"),
+                "ShowItems",
+                &(vec![uri.as_str()], ""),
+            )
+            .await?;
+        Ok(())
+    })
 }
 
 /// 未指定终端程序时依次尝试的终端程序名。

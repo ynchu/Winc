@@ -2,11 +2,14 @@
 //!
 //! 会话使用 `plain` 算法：内容在会话总线上不另行加密，总线只有当前用户的进程可以连接。条目带
 //! `service`、`name` 两个属性，保存在默认的密钥环中。密钥环被锁住时由该服务显示解锁的提示。
+//!
+//! zbus 的接口是异步的，每个对外函数在调用线程上用 `zbus::block_on` 驱动一次完整的操作。
 
 use std::collections::HashMap;
 
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Proxy, Variant};
+
+use crate::portal::next_signal;
 
 const BUS: &str = "org.freedesktop.secrets";
 const ROOT: &str = "/org/freedesktop/secrets";
@@ -23,33 +26,37 @@ struct Session {
 }
 
 impl Session {
-    fn open() -> zbus::Result<Session> {
-        let connection = Connection::session()?;
-        let service = proxy(&connection, ROOT, "Service")?;
-        let (_, path): (OwnedValue, OwnedObjectPath) =
-            service.call("OpenSession", &("plain", Value::from("")))?;
+    async fn open() -> zbus::Result<Session> {
+        let connection = Connection::session().await?;
+        let service = proxy(&connection, ROOT, "Service").await?;
+        let (_, path): (OwnedVariant, OwnedObjectPath) = service
+            .call("OpenSession", &("plain", Variant::from("")))
+            .await?;
         Ok(Session { connection, path })
     }
 
-    fn service(&self) -> zbus::Result<Proxy<'_>> {
-        proxy(&self.connection, ROOT, "Service")
+    async fn service(&self) -> zbus::Result<Proxy<'_>> {
+        proxy(&self.connection, ROOT, "Service").await
     }
 
     /// 返回属性为 `attributes` 的条目；被锁住的条目先解锁，用户拒绝解锁的不返回。
-    fn search(&self, attributes: &HashMap<&str, &str>) -> zbus::Result<Vec<OwnedObjectPath>> {
-        let (mut items, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
-            self.service()?.call("SearchItems", &(attributes,))?;
+    async fn search(&self, attributes: &HashMap<&str, &str>) -> zbus::Result<Vec<OwnedObjectPath>> {
+        let (mut items, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = self
+            .service()
+            .await?
+            .call("SearchItems", &(attributes,))
+            .await?;
         if !locked.is_empty() {
-            items.extend(self.unlock(&locked)?);
+            items.extend(self.unlock(&locked).await?);
         }
         Ok(items)
     }
 
     /// 解锁 `objects`，返回已解锁的对象。
-    fn unlock(&self, objects: &[OwnedObjectPath]) -> zbus::Result<Vec<OwnedObjectPath>> {
+    async fn unlock(&self, objects: &[OwnedObjectPath]) -> zbus::Result<Vec<OwnedObjectPath>> {
         let (mut unlocked, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) =
-            self.service()?.call("Unlock", &(objects,))?;
-        if let Some(result) = self.prompt(&prompt)? {
+            self.service().await?.call("Unlock", &(objects,)).await?;
+        if let Some(result) = self.prompt(&prompt).await? {
             let more = Vec::<OwnedObjectPath>::try_from(result).unwrap_or_default();
             unlocked.extend(more);
         }
@@ -57,39 +64,43 @@ impl Session {
     }
 
     /// 显示提示 `prompt` 并等待用户答复，返回提示的结果；没有提示或用户取消时返回 `None`。
-    fn prompt(&self, prompt: &OwnedObjectPath) -> zbus::Result<Option<OwnedValue>> {
+    async fn prompt(&self, prompt: &OwnedObjectPath) -> zbus::Result<Option<OwnedVariant>> {
         if prompt.as_str() == NONE {
             return Ok(None);
         }
-        let prompt = proxy(&self.connection, prompt.as_str(), "Prompt")?;
-        let mut completed = prompt.receive_signal("Completed")?;
+        let prompt = proxy(&self.connection, prompt.as_str(), "Prompt").await?;
+        let mut completed = prompt.receive_signal("Completed").await?;
         // 参数是父窗口的标识；不提供时提示不依附于窗口。
-        prompt.call::<_, _, ()>("Prompt", &("",))?;
-        let Some(message) = completed.next() else {
+        prompt.call::<_, _, ()>("Prompt", &("",)).await?;
+        let Some(message) = next_signal(&mut completed).await else {
             return Ok(None);
         };
-        let (dismissed, result): (bool, OwnedValue) = message.body().deserialize()?;
+        let (dismissed, result): (bool, OwnedVariant) = message.body().deserialize()?;
         Ok((!dismissed).then_some(result))
     }
 
-    fn secret(&self, item: &OwnedObjectPath) -> zbus::Result<String> {
-        let item = proxy(&self.connection, item.as_str(), "Item")?;
-        let (_, _, value, _): Secret = item.call("GetSecret", &(&self.path,))?;
+    async fn secret(&self, item: &OwnedObjectPath) -> zbus::Result<String> {
+        let item = proxy(&self.connection, item.as_str(), "Item").await?;
+        let (_, _, value, _): Secret = item.call("GetSecret", &(&self.path,)).await?;
         String::from_utf8(value).map_err(|e| zbus::Error::Failure(e.to_string()))
     }
 
     /// 在默认的密钥环中创建服务 `service` 的条目，替换属性相同的条目。
-    fn create(&self, service: &str, name: &str, secret: &str) -> zbus::Result<()> {
-        let collection: OwnedObjectPath = self.service()?.call("ReadAlias", &("default",))?;
+    async fn create(&self, service: &str, name: &str, secret: &str) -> zbus::Result<()> {
+        let collection: OwnedObjectPath = self
+            .service()
+            .await?
+            .call("ReadAlias", &("default",))
+            .await?;
         if collection.as_str() == NONE {
             return Err(zbus::Error::Failure("no default collection".to_owned()));
         }
         let label = format!("{service}: {name}");
-        let mut properties: HashMap<&str, Value<'_>> = HashMap::new();
-        properties.insert("org.freedesktop.Secret.Item.Label", Value::from(label));
+        let mut properties: HashMap<&str, Variant<'_>> = HashMap::new();
+        properties.insert("org.freedesktop.Secret.Item.Label", Variant::from(label));
         properties.insert(
             "org.freedesktop.Secret.Item.Attributes",
-            Value::from(attributes(service, Some(name))),
+            Variant::from(attributes(service, Some(name))),
         );
         let secret = (
             ObjectPath::from(&self.path),
@@ -97,24 +108,25 @@ impl Session {
             secret.as_bytes(),
             "text/plain",
         );
-        let create = |collection: &OwnedObjectPath| -> zbus::Result<OwnedObjectPath> {
-            let collection = proxy(&self.connection, collection.as_str(), "Collection")?;
-            let (_, prompt): (OwnedObjectPath, OwnedObjectPath) =
-                collection.call("CreateItem", &(&properties, &secret, true))?;
-            Ok(prompt)
-        };
+        let collection = proxy(&self.connection, collection.as_str(), "Collection").await?;
+        let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = collection
+            .call("CreateItem", &(&properties, &secret, true))
+            .await?;
         // 密钥环被锁住时返回提示：用户解锁后条目即已创建，取消时提示没有结果。
-        let prompt = create(&collection)?;
-        if prompt.as_str() != NONE && self.prompt(&prompt)?.is_none() {
+        if prompt.as_str() != NONE && self.prompt(&prompt).await?.is_none() {
             return Err(zbus::Error::Failure("dismissed".to_owned()));
         }
         Ok(())
     }
 }
 
-fn proxy<'a>(connection: &Connection, path: &'a str, interface: &str) -> zbus::Result<Proxy<'a>> {
+async fn proxy<'a>(
+    connection: &Connection,
+    path: &'a str,
+    interface: &str,
+) -> zbus::Result<Proxy<'a>> {
     let interface = format!("org.freedesktop.Secret.{interface}");
-    Proxy::new(connection, BUS, path, interface)
+    Proxy::new(connection, BUS, path, interface).await
 }
 
 /// 返回服务 `service` 的条目的属性；`name` 为 `None` 时匹配该服务的全部条目。
@@ -127,46 +139,69 @@ fn attributes<'a>(service: &'a str, name: Option<&'a str>) -> HashMap<&'a str, &
 }
 
 pub(super) fn available() -> bool {
-    Session::open().is_ok()
+    zbus::block_on(Session::open()).is_ok()
 }
 
 pub(super) fn get(service: &str, name: &str) -> Option<String> {
-    let session = Session::open().ok()?;
-    let items = session.search(&attributes(service, Some(name))).ok()?;
-    session.secret(items.first()?).ok()
+    zbus::block_on(async {
+        let session = Session::open().await.ok()?;
+        let items = session
+            .search(&attributes(service, Some(name)))
+            .await
+            .ok()?;
+        session.secret(items.first()?).await.ok()
+    })
 }
 
 pub(super) fn set(service: &str, name: &str, secret: &str) -> bool {
-    Session::open().is_ok_and(|session| session.create(service, name, secret).is_ok())
+    zbus::block_on(async {
+        let session = Session::open().await.ok()?;
+        session.create(service, name, secret).await.ok()
+    })
+    .is_some()
 }
 
 pub(super) fn delete(service: &str, name: &str) {
-    let Ok(session) = Session::open() else {
-        return;
-    };
-    for item in session
-        .search(&attributes(service, Some(name)))
-        .unwrap_or_default()
-    {
-        if let Ok(item) = proxy(&session.connection, item.as_str(), "Item") {
-            let _ = item.call::<_, _, OwnedObjectPath>("Delete", &());
+    zbus::block_on(async {
+        let Ok(session) = Session::open().await else {
+            return;
+        };
+        for item in session
+            .search(&attributes(service, Some(name)))
+            .await
+            .unwrap_or_default()
+        {
+            if let Ok(item) = proxy(&session.connection, item.as_str(), "Item").await {
+                let _ = item.call::<_, _, OwnedObjectPath>("Delete", &()).await;
+            }
         }
-    }
+    });
 }
 
 pub(super) fn names(service: &str) -> Vec<String> {
-    let Ok(session) = Session::open() else {
-        return Vec::new();
-    };
-    let items = session
-        .search(&attributes(service, None))
-        .unwrap_or_default();
-    items
-        .iter()
-        .filter_map(|item| {
-            let item = proxy(&session.connection, item.as_str(), "Item").ok()?;
-            let mut found: HashMap<String, String> = item.get_property("Attributes").ok()?;
-            found.remove("name")
-        })
-        .collect()
+    zbus::block_on(async {
+        let Ok(session) = Session::open().await else {
+            return Vec::new();
+        };
+        let items = session
+            .search(&attributes(service, None))
+            .await
+            .unwrap_or_default();
+        let mut names = Vec::new();
+        for item in &items {
+            let Ok(item) = proxy(&session.connection, item.as_str(), "Item").await else {
+                continue;
+            };
+            let Ok(mut found) = item
+                .get_property::<HashMap<String, String>>("Attributes")
+                .await
+            else {
+                continue;
+            };
+            if let Some(name) = found.remove("name") {
+                names.push(name);
+            }
+        }
+        names
+    })
 }

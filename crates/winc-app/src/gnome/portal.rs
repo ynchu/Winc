@@ -5,11 +5,11 @@
 
 use std::sync::Mutex;
 
-use zbus::blocking::proxy::SignalIterator;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::proxy::SignalStream;
+use zbus::{Connection, OwnedVariant, Proxy, Variant};
 
 use crate::app::WindowControls;
+use crate::portal::next_signal;
 
 /// 设置所在的命名空间。
 const NAMESPACE: &str = "org.gnome.desktop.wm.preferences";
@@ -24,20 +24,20 @@ static ANSWER: Mutex<Option<WindowControls>> = Mutex::new(None);
 /// 设置存在时先调用一次 `changed`，与之后变化时一样。
 pub fn watch(changed: impl Fn(WindowControls) + Send + 'static) {
     std::thread::spawn(move || {
-        let Ok((settings, changes)) = subscribe() else {
+        let Ok((settings, mut changes)) = zbus::block_on(subscribe()) else {
             return;
         };
         // 读取失败说明门户不可用或没有该设置，此后也不会有变化通知，线程连同连接一起结束。
-        let Ok(layout) = read(&settings) else {
+        let Ok(layout) = zbus::block_on(read(&settings)) else {
             return;
         };
         if let Some(layout) = layout {
             publish(layout.clone());
             changed(layout);
         }
-        for message in changes {
+        while let Some(message) = zbus::block_on(next_signal(&mut changes)) {
             let body = message.body();
-            let Ok((_, _, value)) = body.deserialize::<(&str, &str, Value<'_>)>() else {
+            let Ok((_, _, value)) = body.deserialize::<(&str, &str, Variant<'_>)>() else {
                 continue;
             };
             if let Some(layout) = layout_of(&value) {
@@ -63,30 +63,32 @@ fn publish(layout: WindowControls) {
 }
 
 /// 连接会话总线，订阅该设置的变化；在读取之前调用。
-fn subscribe() -> zbus::Result<(Proxy<'static>, SignalIterator<'static>)> {
-    let connection = Connection::session()?;
+async fn subscribe() -> zbus::Result<(Proxy<'static>, SignalStream<'static>)> {
+    let connection = Connection::session().await?;
     let settings = Proxy::new(
         &connection,
         "org.freedesktop.portal.Desktop",
         "/org/freedesktop/portal/desktop",
         "org.freedesktop.portal.Settings",
-    )?;
-    let changes =
-        settings.receive_signal_with_args("SettingChanged", &[(0, NAMESPACE), (1, KEY)])?;
+    )
+    .await?;
+    let changes = settings
+        .receive_signal_with_args("SettingChanged", &[(0, NAMESPACE), (1, KEY)])
+        .await?;
     Ok((settings, changes))
 }
 
 /// 读取门户当前的排布：门户不可用或没有该设置时返回错误，设置值认不出按钮时返回 `Ok(None)`。
-fn read(settings: &Proxy<'_>) -> zbus::Result<Option<WindowControls>> {
-    let value: OwnedValue = settings.call("Read", &(NAMESPACE, KEY))?;
+async fn read(settings: &Proxy<'_>) -> zbus::Result<Option<WindowControls>> {
+    let value: OwnedVariant = settings.call("Read", &(NAMESPACE, KEY)).await?;
     Ok(layout_of(&value))
 }
 
 /// 门户的回答 `value`（可以套着变体）对应的排布；不是字符串时返回 `None`。
-fn layout_of(value: &Value<'_>) -> Option<WindowControls> {
+fn layout_of(value: &Variant<'_>) -> Option<WindowControls> {
     match value {
-        Value::Value(inner) => layout_of(inner),
-        Value::Str(text) => super::layout_of(text.as_str()),
+        Variant::Variant(inner) => layout_of(inner),
+        Variant::Str(text) => super::layout_of(text),
         _ => None,
     }
 }

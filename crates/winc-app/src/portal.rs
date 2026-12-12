@@ -9,11 +9,14 @@
 //! 不认这个选项，照常弹出只能选文件的面板，因此选目录前先看接口的版本。
 
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use futures_core::Stream;
+use zbus::proxy::SignalStream;
+use zbus::{Connection, Message, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
 /// 面板的类型：打开或另存为。
 pub enum Choose<'a> {
@@ -39,6 +42,11 @@ fn folder_bytes(dir: &Path) -> Vec<u8> {
     let mut bytes = dir.as_os_str().as_encoded_bytes().to_vec();
     bytes.push(0);
     bytes
+}
+
+/// 取出信号流中的下一条消息；流结束时为 `None`。
+pub(crate) async fn next_signal(stream: &mut SignalStream<'_>) -> Option<Message> {
+    poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
 }
 
 /// 在后台显示门户的面板，用户选完后以结果调用 `done`。
@@ -137,17 +145,19 @@ impl Request {
 
     /// 连接会话总线，发起调用，等待用户选择；错误的含义同 [`choose`]。
     fn run(self) -> Result<Option<PathBuf>, Option<String>> {
-        // 连不上会话总线：没有桌面会话，也就没有门户。
-        let connection = Connection::session().map_err(|_| None)?;
-        match self.ask(&connection) {
-            Ok(Answer::Chosen(path)) => Ok(path),
-            Ok(Answer::Unsupported) => Err(None),
-            Err(e) => Err((!missing(&e)).then(|| e.to_string())),
-        }
+        zbus::block_on(async {
+            // 连不上会话总线：没有桌面会话，也就没有门户。
+            let connection = Connection::session().await.map_err(|_| None)?;
+            match self.ask(&connection).await {
+                Ok(Answer::Chosen(path)) => Ok(path),
+                Ok(Answer::Unsupported) => Err(None),
+                Err(e) => Err((!missing(&e)).then(|| e.to_string())),
+            }
+        })
     }
 
     /// 发起调用，等待用户选择。
-    fn ask(&self, connection: &Connection) -> zbus::Result<Answer> {
+    async fn ask(&self, connection: &Connection) -> zbus::Result<Answer> {
         // 本进程内的请求编号：和进程号一起拼进 `handle_token`，同一进程的每次请求都不重复。
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let token = format!(
@@ -165,40 +175,44 @@ impl Request {
             "org.freedesktop.portal.Desktop",
             path.as_str(),
             "org.freedesktop.portal.Request",
-        )?;
-        let mut responses = request.receive_signal("Response")?;
+        )
+        .await?;
+        let mut responses = request.receive_signal("Response").await?;
 
         let chooser = Proxy::new(
             connection,
             "org.freedesktop.portal.Desktop",
             "/org/freedesktop/portal/desktop",
             "org.freedesktop.portal.FileChooser",
-        )?;
-        if self.directory && chooser.get_property::<u32>("version")? < DIRECTORY_VERSION {
+        )
+        .await?;
+        if self.directory && chooser.get_property::<u32>("version").await? < DIRECTORY_VERSION {
             return Ok(Answer::Unsupported);
         }
-        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-        options.insert("handle_token", Value::from(token.as_str()));
-        options.insert("modal", Value::from(true));
+        let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+        options.insert("handle_token", Variant::from(token.as_str()));
+        options.insert("modal", Variant::from(true));
         if self.directory {
-            options.insert("directory", Value::from(true));
+            options.insert("directory", Variant::from(true));
         }
         if let Some(name) = &self.name {
-            options.insert("current_name", Value::from(name.as_str()));
+            options.insert("current_name", Variant::from(name.as_str()));
         }
         if let Some(dir) = &self.dir {
-            options.insert("current_folder", Value::from(dir.as_slice()));
+            options.insert("current_folder", Variant::from(dir.as_slice()));
         }
         if let Some(filter) = &self.filter {
-            options.insert("filters", Value::new(vec![filter.clone()]));
+            options.insert("filters", Variant::new(vec![filter.clone()]));
         }
         // 第一个参数是父窗口的标识；不提供时面板不依附于窗口，仍然可以显示。
-        let _: OwnedObjectPath = chooser.call(self.method, &("", self.title.as_str(), options))?;
+        let _: OwnedObjectPath = chooser
+            .call(self.method, &("", self.title.as_str(), options))
+            .await?;
 
-        let Some(message) = responses.next() else {
+        let Some(message) = next_signal(&mut responses).await else {
             return Ok(Answer::Chosen(None));
         };
-        let (response, results): (u32, HashMap<String, OwnedValue>) =
+        let (response, results): (u32, HashMap<String, OwnedVariant>) =
             message.body().deserialize()?;
         // 0 表示用户确认，1 表示用户取消，2 表示因其他原因结束。
         if response != 0 {

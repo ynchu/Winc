@@ -5,7 +5,7 @@ default-members = ["crates/winc"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 publish = false
 license = "GPL-3.0-or-later"
 repository = "https://github.com/DEEIX-AI/Winc"
@@ -55,6 +55,8 @@ fancy-regex = { version = "0.21", default-features = false, features = ["std", "
 regex-automata = { version = "0.4.18", default-features = false, features = ["std"] }
 # 读 xlsx（zip 压缩包）中 deflate 压缩的文件；png 已经用到同一版本，不多出新的 crate。
 miniz_oxide = "0.9"
+# D-Bus 的信号流：`zbus` 的 `SignalStream` 实现它的 `Stream`，Linux 上以 `poll_fn` 逐个取出。
+futures-core = "0.3"
 arboard = { version = "3", default-features = false }
 # 全局搜索遍历目录：遵守 .gitignore、.ignore 和全局忽略规则（`ripgrep` 使用的规则集）。
 ignore = "0.4"
@@ -63,7 +65,7 @@ ignore = "0.4"
 libc = "0.2"
 # 终端的 VT 序列切分（VT 解析状态机），只有辅助进程 winc-pty 用到。
 vte = { version = "0.15", default-features = false, features = ["std"] }
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 # 语言服务器登记的文件监视模式（LSP 的 glob）；本来就在依赖树里（`ignore` 使用它）。
 globset = { version = "0.4", default-features = false }
 # 不是 UTF-8 的文件（GBK、Big5、Shift JIS、UTF-16……）的编解码和按内容猜编码。
@@ -116,7 +118,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
 security-framework = { version = "3", default-features = false }
 
 # 其他 Unix 平台：XDG 桌面门户、Wayland 激活与剪贴板、X11 查询。
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

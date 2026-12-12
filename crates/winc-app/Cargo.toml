@@ -51,6 +51,8 @@ security-framework.workspace = true
 # Wayland 连接；这三个库和所需特性都已由 winit 引入，不增加依赖。
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus.workspace = true
+# 逐个取出 zbus 的信号流（`SignalStream` 实现了 `Stream`，见 color_scheme.rs、portal.rs）。
+futures-core.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
