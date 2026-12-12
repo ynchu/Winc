@@ -17,6 +17,8 @@
 //! cargo xtask icons 目录        从应用的 SVG 生成打包用的 PNG 和 ICO
 //! cargo xtask server [目标…]     构建各个架构的远端服务进程到 target/remote-server/（打包用）；
 //!                              目标可以是 triple 或文件名中的一段（如 darwin），不给时全部构建
+//! cargo xtask dist [--target 目标]… [--no-build] [--baseline]
+//!     [--out 目录] [--tools 目录]  按平台打出发布用的安装包到 target/dist（不发布）
 //! cargo xtask test             只测和 HEAD 相比改动涉及的 crate，测完清理过时的目标文件
 //!     [--all] [--base 提交] [-- 测试名过滤等 cargo test 参数]
 //! cargo xtask tidy             删除 target/debug/deps 中没有程序引用的 .rcgu.o
@@ -33,6 +35,7 @@ use std::process::{Command, ExitCode};
 mod bench;
 #[cfg(unix)]
 mod dev;
+mod dist;
 mod dmg;
 mod feed;
 #[cfg(test)]
@@ -71,6 +74,7 @@ fn main() -> ExitCode {
             println!("{}", dir.display());
             true
         }),
+        Some("dist") => dist::run(&args[1..]).map(|()| true),
         #[cfg(unix)]
         Some("test") => dev::test(&args[1..]),
         #[cfg(unix)]
@@ -88,7 +92,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "用法：cargo xtask samples | bench [次数] | app [--target 目标] [--no-build] | icons 目录 | server [目标…] | sparkle | linux-appcast 目录 地址 AppImage… | windows-appcast 目录 地址 安装包… | dmg [--app 路径] [--output 路径] | test [--all] [--base 提交] [-- 参数] | tidy | vim-fixtures [--check] [--full] [--vim 路径]"
+                "用法：cargo xtask samples | bench [次数] | app [--target 目标] [--no-build] | icons 目录 | server [目标…] | dist [--target 目标]… [--no-build] [--baseline] [--out 目录] [--tools 目录] | sparkle | linux-appcast 目录 地址 AppImage… | windows-appcast 目录 地址 安装包… | dmg [--app 路径] [--output 路径] | test [--all] [--base 提交] [-- 参数] | tidy | vim-fixtures [--check] [--full] [--vim 路径]"
             );
             return ExitCode::from(2);
         }

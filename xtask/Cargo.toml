@@ -18,6 +18,8 @@ png.workspace = true
 winc-vim.workspace = true
 # 读取语言定义，生成文件类型和编辑元数据。
 winc-syntax.workspace = true
+# 本地发版产物写 SHA256SUMS，与 release/common/publish.mjs 的格式一致。
+sha2.workspace = true
 
 [lints]
 workspace = true

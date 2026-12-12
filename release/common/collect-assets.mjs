@@ -49,11 +49,13 @@ export function requireFile(file) {
   if (!existsSync(file) || !statSync(file).isFile() || !statSync(file).size) throw new Error(`missing or empty release asset: ${file}`);
 }
 
-function collectReleaseAssets({ platform, version, bundle, out }) {
+function collectReleaseAssets({ platform, version, bundle, out, allowMissingFeed = false }) {
   const plan = [];
   for (const spec of releaseAssets(platform, version)) {
     const directory = join(bundle, spec.directory);
     const matches = existsSync(directory) ? readdirSync(directory).filter((name) => spec.feed ? name === spec.name : name.endsWith(spec.extension)) : [];
+    // Local builds without the update key have no signed appcast; CI always requires it.
+    if (allowMissingFeed && spec.feed && matches.length === 0) continue;
     if (matches.length !== 1 || matches[0] !== spec.name) throw new Error(`expected one ${spec.name} in ${directory}`);
     plan.push({ from: join(directory, spec.name), to: join(out, spec.name) });
   }
@@ -71,6 +73,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const args = process.argv.slice(2);
     const value = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
     for (const flag of ["--platform", "--bundle", "--out"]) if (!value(flag)) throw new Error(`missing ${flag}`);
-    console.log(collectReleaseAssets({ platform: value("--platform"), version: currentVersion(), bundle: value("--bundle"), out: value("--out") }).join("\n"));
+    console.log(collectReleaseAssets({
+      platform: value("--platform"), version: currentVersion(), bundle: value("--bundle"),
+      out: value("--out"), allowMissingFeed: args.includes("--allow-missing-feed"),
+    }).join("\n"));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

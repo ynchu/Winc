@@ -49,8 +49,9 @@ if ($Phase -eq 'portable') {
 New-Item -ItemType Directory -Force "$stage/nsis", "$stage/msi", "$bundle/nsis", "$bundle/msi" | Out-Null
 [IO.File]::WriteAllText("$stage/nsis/winc-installation", "nsis`n")
 [IO.File]::WriteAllText("$stage/msi/winc-installation", "msi`n")
-$makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-$wix = "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin"
+# Local packaging may keep both tools outside Program Files; xtask dist sets these.
+$makensis = if ($env:NSIS_DIR) { "$env:NSIS_DIR\makensis.exe" } else { "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+$wix = if ($env:WIX_DIR) { $env:WIX_DIR } else { "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin" }
 if (-not (Test-Path $makensis) -or -not (Test-Path "$wix/candle.exe")) { throw 'NSIS 3.11 and WiX 3.14.1 are required' }
 $numericVersion = (($config.msiVersion.Split('.') + @('0', '0', '0', '0'))[0..3] -join '.')
 $nsis = "$bundle/nsis/$stem-setup.exe"

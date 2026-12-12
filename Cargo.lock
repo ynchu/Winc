@@ -3671,6 +3671,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "png",
+ "sha2",
  "winc-config",
  "winc-preview",
  "winc-syntax",

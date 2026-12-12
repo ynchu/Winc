@@ -29,20 +29,24 @@ function releaseConfig({ version, thumbprint, key }) {
   return {
     version, channel: channelOf(version), productName: "winc", identifier: "com.deeix.winc",
     msiVersion: msiVersion(version), certificateThumbprint: thumbprint?.toUpperCase() ?? "",
-    updateChannels: `${channelOf(version)}=${channelBase(version)}`, updatePublicKey: publicKey(key),
+    updateChannels: `${channelOf(version)}=${channelBase(version)}`,
+    updatePublicKey: key ? publicKey(key) : "",
   };
 }
 
 function main() {
   const args = process.argv.slice(2);
   const value = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
-  const config = releaseConfig({ version: version(), thumbprint: value("--thumbprint"), key: signingKey() });
+  // Local packaging may run without the signing key: the build then has no updater,
+  // and the appcast is skipped. CI never passes --optional-key.
+  const key = args.includes("--optional-key") && !process.env.WINC_UPDATE_PRIVATE_KEY
+    ? undefined : signingKey();
+  const config = releaseConfig({ version: version(), thumbprint: value("--thumbprint"), key });
   if (value("--output")) writeFileSync(value("--output"), `${JSON.stringify(config)}\n`);
   else process.stdout.write(`${JSON.stringify(config)}\n`);
-  if (process.env.GITHUB_ENV) {
-    appendFileSync(process.env.GITHUB_ENV,
-      `WINC_UPDATE_CHANNELS=${config.updateChannels}\nWINC_UPDATE_PUBLIC_KEY=${config.updatePublicKey}\n`);
-  }
+  const env = `WINC_UPDATE_CHANNELS=${config.updateChannels}\n${config.updatePublicKey ? `WINC_UPDATE_PUBLIC_KEY=${config.updatePublicKey}\n` : ""}`;
+  if (value("--env-out")) writeFileSync(value("--env-out"), env);
+  if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, env);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

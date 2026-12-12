@@ -24,6 +24,38 @@ of releasing it again. To retry a failed build, rerun the Release workflow on th
 | `release/windows/` | `package.ps1` (NSIS, MSI, portable zip), `sign.ps1`, `verify.ps1`, installer templates |
 | `release/common/` | Shared by all platforms: version, build config, update signing, remote servers, asset staging, publication |
 
+## Local packaging
+
+`cargo xtask dist` runs the packaging part of a release on the current machine. It does not create
+a tag or upload a GitHub Release; it writes the same asset names to `target/dist` and a
+`SHA256SUMS` file. The target defaults to the host; `--target` accepts a Rust triple or a platform
+name (`windows-x64`, `windows-arm64`, `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`) and
+may be repeated. Packages can only be built on a platform with the native tools, so a target for
+another system is rejected before compiling.
+
+| Platform | Files in `target/dist` |
+| --- | --- |
+| Windows | `Winc-<version>-windows-<arch>-setup.exe`, `.msi`, `-portable.zip` |
+| macOS | `Winc-<version>-macos-<arch>.dmg` |
+| Linux | `.AppImage`, `.deb`, `.rpm`, and the Arch package for a stable version |
+
+Windows and macOS may build either architecture from either machine of the same system; Linux
+builds only its own architecture. `--no-build` reuses the existing binaries, `--out` changes the
+output directory, and `--baseline` compiles the Linux packages in the old-glibc container used by
+CI.
+
+Signing is optional and follows the same variables as a release: `WINDOWS_CERTIFICATE` (or a
+pre-imported `WINDOWS_CERTIFICATE_THUMBPRINT`), `APPLE_*`, and `SIGN_AND_NOTARIZE_*`. Without
+`WINC_UPDATE_PRIVATE_KEY` the build has no in-app updater and no signed appcast; the other
+packages are still produced. Windows needs NSIS 3.11 and WiX 3.14.1: put them under
+`--tools <dir>` or `WINC_DIST_TOOLS` as `NSIS/` and `WiX Toolset v3.14/`, or install them in
+`Program Files (x86)`. The ignored `docs/scripts/tools` directory is used automatically when it
+exists. Linux packaging needs docker for the rpm and Arch packages.
+
+The remote servers are staged only when all six files exist in `target/remote-server`; build them
+with `cargo xtask server` first. Installing the products, verifying signatures and publishing
+remain separate steps, as they are in CI.
+
 ## Version and source
 
 The release version is the single line of the `VERSION` file at the repository root. To prepare a
