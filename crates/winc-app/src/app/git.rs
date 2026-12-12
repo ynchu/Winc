@@ -26,6 +26,8 @@ mod repo_list;
 mod repository;
 pub(super) mod rewrite;
 mod stepping;
+mod tree_marks;
+mod web;
 pub(crate) mod worktree;
 
 use crate::app::NoticeAction;
@@ -78,7 +80,11 @@ impl SharedGit {
     /// 返回共用的 `git`，尚未找到时就地查找并写入；两个任务同时找到时保留先写入的结果。
     ///
     /// 第一次查找需要等待读取用户 shell 的环境，因此只在后台线程上调用。
-    fn resolve(&self, shell: &Shell, program: Option<&str>) -> Result<Git, Unavailable> {
+    pub(in crate::app) fn resolve(
+        &self,
+        shell: &Shell,
+        program: Option<&str>,
+    ) -> Result<Git, Unavailable> {
         if let Some(git) = self.get() {
             return Ok(git);
         }
@@ -130,6 +136,8 @@ struct Refs {
     /// 发布当前分支时使用的远程（[`winc_editor::git::Git::publish_target`]）；没有远程时为
     /// `None`。
     publish_remote: Option<String>,
+    /// 「推送」当前分支实际推到的地方（见 `branch::push_target`）。
+    push_target: Option<String>,
     /// 拉取当前分支时是否配置为变基（[`winc_editor::git::Git::pull_rebases`]）。
     pull_rebase: bool,
     /// 仓库的公共 Git 目录；取不到时为 `None`。
@@ -147,6 +155,8 @@ struct Refs {
     version: Option<(u32, u32)>,
     /// 最近提交的作者和自己写的提交信息（见 [`Git::recent_history`]）；这次没有读时为 `None`。
     history: Option<winc_editor::git::RecentHistory>,
+    /// 提交信息模板（见 [`Git::commit_template`]），没有配置或读不到时为 `None`。
+    template: Option<String>,
 }
 
 /// 读取分支和改动数的位置数上限（个）。
@@ -156,19 +166,33 @@ const SUMMARY_REPOSITORIES: usize = 32;
 
 /// 后台深层查找的结果：（查找的目录，找到的仓库）。
 type ScannedRepositories = (PathBuf, Vec<PathBuf>);
-/// 等着确认的推送：要做的推送、会送出的提交和实际推到的目标。
+/// 等着确认的推送：要做的推送、推送的源、会送出的提交和实际推到的目标。
 pub struct PushPreview {
     pub intent: commit::PushIntent,
+    /// 推送的源：当前分支、其他本地分支，或推送到某个提交为止。
+    pub source: commit::PushSource,
     /// 会送出的提交的标题，最新的在前，至多 [`commit::PUSH_PREVIEW`] 个。
     pub subjects: Vec<String>,
     /// 会送出的提交数。
     pub total: usize,
-    /// 实际推到的（远程，目标），见 `Git::push_destination`；推到上游或同名的分支时为 `None`。
+    /// 实际推到的（远程，目标），见 `Git::push_destination`；取不到时为 `None`，对话框按上游或
+    /// 同名分支填写。
     pub destination: Option<(String, String)>,
 }
 
 impl PushPreview {
-    /// 读出把 `head`（`HEAD` 或一个提交号）按 `intent` 推送时会送出的提交和实际的目标。会访问
+    /// 不列出提交的预览：读不出会送出的提交时仍然确认。
+    pub fn empty(intent: commit::PushIntent, source: commit::PushSource) -> Self {
+        Self {
+            intent,
+            source,
+            subjects: Vec::new(),
+            total: 0,
+            destination: None,
+        }
+    }
+
+    /// 读出把当前分支或其中的提交 `source` 按 `intent` 推送时会送出的提交和实际的目标。会访问
     /// 磁盘，在后台调用。
     ///
     /// # Errors
@@ -178,20 +202,61 @@ impl PushPreview {
         git: &winc_editor::git::Git,
         root: &Path,
         intent: commit::PushIntent,
-        head: &str,
+        source: commit::PushSource,
     ) -> Result<Self, String> {
         use winc_editor::git::Outgoing;
         let (target, publish) = match &intent {
             commit::PushIntent::Publish(remote) => (Outgoing::Publish, Some(remote.as_str())),
             _ => (Outgoing::Upstream, None),
         };
-        let (subjects, total) = git.outgoing(root, target, head, commit::PUSH_PREVIEW)?;
+        let (subjects, total) = git.outgoing(root, target, &source.rev(), commit::PUSH_PREVIEW)?;
         let destination = git.push_destination(root, publish);
         Ok(Self {
             intent,
+            source,
             subjects,
             total,
             destination,
+        })
+    }
+
+    /// 读出推送本地分支 `name` 会送出的提交和目标（见 `Git::branch_destination`）：`publish`
+    /// 为真时发布。会访问磁盘，在后台调用。
+    ///
+    /// # Errors
+    ///
+    /// 选不出目标或读不出会送出的提交时返回原因。
+    pub fn read_branch(
+        git: &winc_editor::git::Git,
+        root: &Path,
+        name: &str,
+        publish: bool,
+    ) -> Result<Self, String> {
+        use winc_editor::git::Outgoing;
+        let (remote, target) = git.branch_destination(root, name, publish)?;
+        let target = (target.strip_prefix("refs/heads/").map(str::to_owned)).unwrap_or(target);
+        let (intent, outgoing) = match publish {
+            true => (
+                commit::PushIntent::Publish(remote.clone()),
+                Outgoing::Publish,
+            ),
+            false => {
+                let to = Outgoing::To {
+                    remote: &remote,
+                    branch: &target,
+                };
+                (commit::PushIntent::Push, to)
+            }
+        };
+        let source = commit::PushSource::Branch(name.to_owned());
+        let (subjects, total) =
+            git.outgoing(root, outgoing, &source.rev(), commit::PUSH_PREVIEW)?;
+        Ok(Self {
+            intent,
+            source,
+            subjects,
+            total,
+            destination: Some((remote, target)),
         })
     }
 }
@@ -257,6 +322,9 @@ pub(crate) struct GitState {
     pub remote_list: Vec<winc_editor::git::Remote>,
     /// 发布当前分支时使用的远程，与状态一起刷新；没有远程时为 `None`。
     pub publish_remote: Option<String>,
+    /// 「推送」当前分支实际推到的地方（见 `branch::push_target`），与状态一起刷新。菜单、提示
+    /// 据此写明去向：它可能不是上游，例如配置了代码评审的引用。
+    pub push_target: Option<String>,
     /// 拉取当前分支时是否配置为变基，与状态一起刷新；「拉取自…」的「变基」默认按它勾选。
     pub pull_rebase: bool,
     /// 储藏，最新的在前，与状态一起刷新。
@@ -275,6 +343,8 @@ pub(crate) struct GitState {
     pub generation: u64,
     /// 文件树使用的各路径状态（[`Status::decorations`]）。
     pub decorations: HashMap<PathBuf, Change>,
+    /// 其他仓库的各路径状态，见 [`GitState::change_of`]。
+    other_marks: tree_marks::OtherMarks,
     /// 被忽略且未跟踪的文件和目录（[`Status::ignored`]）。
     ///
     /// 文件树以淡色绘制这些路径，其下的变化不触发状态刷新。
@@ -295,8 +365,8 @@ pub(crate) struct GitState {
     diff_tabs: HashMap<DocumentId, DiffTab>,
     /// 「未提交的更改」标签；没有打开时为 `None`。
     pub(crate) combined: Option<combined::CombinedTab>,
-    /// 最近一次切换文件时的（差异标签，切换到的文件）。
-    stepped: Option<(DocumentId, PathBuf)>,
+    /// 最近一次切换到的文件。
+    stepped: Option<stepping::Stepped>,
     /// 最近一次预览请求的序号。
     pub(super) preview_seq: u64,
     /// 冲突文件单击发起的预览，用于在双击打开文件时取消。
@@ -394,6 +464,7 @@ impl Default for GitState {
             remotes: Vec::new(),
             remote_list: Vec::new(),
             publish_remote: None,
+            push_target: None,
             pull_rebase: false,
             stashes: Vec::new(),
             recent_branches: Vec::new(),
@@ -403,6 +474,7 @@ impl Default for GitState {
             missing: false,
             generation: 0,
             decorations: HashMap::new(),
+            other_marks: tree_marks::OtherMarks::default(),
             ignored_paths: HashSet::new(),
             running: None,
             recheck_due: None,
@@ -446,14 +518,6 @@ impl Default for GitState {
 }
 
 impl GitState {
-    /// 测试用：后台没有正在读取的状态和行数统计，也没有排队的刷新；此后状态不会再变。
-    ///
-    /// 只有 Unix 上编译用到它的 Git 界面测试。
-    #[cfg(all(test, unix))]
-    pub(in crate::app) fn settled_for_test(&self) -> bool {
-        self.running.is_none() && !self.again && self.line_counts_running.is_none()
-    }
-
     /// 记下各仓库的状态（`summaries`）改过了。
     pub(crate) fn summaries_changed(&self) {
         (self.summaries_version).fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -463,11 +527,6 @@ impl GitState {
     pub(crate) fn summaries_version(&self) -> u64 {
         self.summaries_version
             .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// 返回文件树中 `path` 显示的状态。
-    pub fn change_of(&self, path: &Path) -> Option<Change> {
-        self.decorations.get(path).copied()
     }
 
     /// `path` 是否被 Git 忽略：`path` 本身或任一上级目录位于最近一次状态的忽略列表中。
@@ -515,6 +574,7 @@ impl GitState {
         self.remotes.clear();
         self.remote_list.clear();
         self.publish_remote = None;
+        self.push_target = None;
         self.pull_rebase = false;
         self.stashes.clear();
         self.worktrees.clear();
@@ -775,7 +835,7 @@ impl App {
         let stay = self.panels.sidebar.view == SidebarView::Commit
             || self.git.commit.busy
             || self.git.branch.running.is_some()
-            || !self.git.commit.message.text().is_empty();
+            || !self.git.commit.message_unwritten();
         if !stay {
             self.git_set_root(Some(root));
         }
@@ -814,11 +874,6 @@ impl App {
         }
         let resolved = self.editor.document_path(path);
         exact(&resolved)
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_git_running(&mut self, active: bool) {
-        self.git.running = active.then(Cancel::default);
     }
 
     /// 将当前仓库切换为 `root`；没有变化时不做任何操作。
@@ -906,11 +961,12 @@ impl App {
                 self.set_sidebar_view(SidebarView::Files);
             }
             if matches!(self.focus, Focus::CommitMessage | Focus::CommitList) {
-                self.focus = if self.editor.active.is_some() {
+                let focus = if self.editor.active.is_some() {
                     Focus::Editor
                 } else {
                     Focus::Tree
                 };
+                self.set_focus(focus);
             }
         }
         self.git_refresh();
@@ -950,6 +1006,7 @@ impl App {
         let Some(root) = self.git.root.as_deref() else {
             return;
         };
+        let other = self.git.touches_other_repository(paths, root);
         if rescan || git {
             self.git_refresh();
         } else if paths
@@ -957,6 +1014,10 @@ impl App {
             .any(|p| p.starts_with(root) && !self.git.is_ignored(p))
         {
             self.git_refresh_status();
+        }
+        // 其他仓库里的文件变了：重新读取它们的状态，文件树里的标记随之更新。
+        if other {
+            self.git_read_summaries();
         }
     }
 
@@ -1016,12 +1077,14 @@ impl App {
                     let tags = scope.spawn(|| git.tags(root, cancel));
                     let remotes = scope.spawn(|| git.remotes(root, cancel));
                     let remote_list = scope.spawn(|| git.remote_list(root, cancel));
-                    let publish_remote = scope.spawn(|| git.publish_target(root));
+                    let publish_remote = scope.spawn(|| git.publish_target(root, None));
+                    let pushes = scope.spawn(|| branch::push_target(git, root));
                     let pull_rebase = scope.spawn(|| git.pull_rebases(root) == Some(true));
                     let common_dir = scope.spawn(|| git.common_dir(root, cancel));
                     let stashes = scope.spawn(|| git.stashes(root, cancel));
                     let recent_branches = scope.spawn(|| git.recent_branches(root, cancel));
                     let worktrees = scope.spawn(|| git.worktrees(root, cancel));
+                    let template = scope.spawn(|| git.commit_template(root, cancel));
                     let version = read_version.then(|| scope.spawn(|| git.version(root, cancel)));
                     let history = read_authors.then(|| {
                         scope.spawn(|| {
@@ -1042,6 +1105,7 @@ impl App {
                             .and_then(Result::ok)
                             .unwrap_or_default(),
                         publish_remote: publish_remote.join().ok().and_then(Result::ok),
+                        push_target: pushes.join().ok().flatten(),
                         pull_rebase: pull_rebase.join().unwrap_or(false),
                         common_dir: common_dir.join().ok().and_then(Result::ok),
                         stashes: stashes.join().ok().and_then(Result::ok).unwrap_or_default(),
@@ -1052,6 +1116,7 @@ impl App {
                         home: winc_editor::wsl::home_dir(root),
                         version: version.and_then(|v| v.join().ok().flatten()),
                         history: history.and_then(|h| h.join().ok().and_then(Result::ok)),
+                        template: template.join().ok().flatten(),
                     };
                     (status, Some(refs))
                 }),
@@ -1101,12 +1166,14 @@ impl App {
     ) {
         let (tool, shell) = (self.git.tool.clone(), self.format.formatter.shell().clone());
         let program = self.config.git_path.clone();
-        // 共用的 `git` 只在这里取得：按当前设置决定是否信任所有仓库，各副本共用该状态。
+        // 共用的 `git` 只在这里取得：是否信任所有仓库、是否借用本机的提交者身份由各副本共用。
         let trust_all = self.config.git_trust_all_repositories == Some(true);
+        let identity = self.config.remote_git_identity == Some(true);
         self.spawn_blocking_then(done, move || {
             let git = tool.resolve(&shell, program.as_deref());
             if let Ok(git) = &git {
                 git.trust_all(trust_all);
+                git.borrow_identity(identity);
             }
             work(git)
         });
@@ -1181,8 +1248,10 @@ impl App {
                         self.git.remotes = refs.remotes;
                         self.git.remote_list = refs.remote_list;
                         self.git.publish_remote = refs.publish_remote;
+                        self.git.push_target = refs.push_target;
                         self.git.pull_rebase = refs.pull_rebase;
                         self.git.home = refs.home;
+                        self.git.commit.set_template(refs.template);
                         self.warn_old_git(refs.version);
                         if let Some(history) = refs.history {
                             self.git.authors = history.authors;
@@ -1252,6 +1321,7 @@ impl App {
                 self.refresh_combined();
                 self.sync_index_texts();
                 self.prefill_merge_message();
+                self.prefill_commit_template();
             }
             // 改动全部提交后，提交卡片随之收起。
             self.settle_commit_focus();
@@ -1386,7 +1456,7 @@ impl App {
             self.git.commit.prefilled = false;
             return;
         }
-        if self.git.commit.prefilled || !self.git.commit.message.text().trim().is_empty() {
+        if self.git.commit.prefilled || !self.git.commit.message_unwritten() {
             return;
         }
         let (Some(root), Some(git)) = (self.git.root.as_deref(), self.git.tool.get()) else {

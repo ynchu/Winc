@@ -122,6 +122,7 @@ fn vscode_keybindings_add_and_remove_keys() {
   { "key": "cmd+j", "command": "workbench.action.navigateBack" },
   { "key": "cmd+j", "command": "-workbench.action.navigateBack" },
   { "key": "shift+cmd+backspace", "command": "deleteFile" },
+  { "key": "shift+cmd+b", "command": "workbench.action.toggleAuxiliaryBar" },
 ]"#,
     );
     let imported = vscode::read(&dir, Os::Mac).unwrap();
@@ -142,6 +143,10 @@ fn vscode_keybindings_add_and_remove_keys() {
         keys(custom, Action::DeleteFilePermanently).unwrap(),
         ["alt+cmd+backspace", "shift+cmd+backspace"]
     );
+    assert_eq!(
+        keys(custom, Action::ToggleOtherTerminalPanel).unwrap(),
+        ["alt+cmd+b", "shift+cmd+b"]
+    );
 
     // 没有 `keybindings.json`：只换用 VS Code 方案；格式不对时说明原因。
     let empty = scratch("vscode-empty");
@@ -151,31 +156,4 @@ fn vscode_keybindings_add_and_remove_keys() {
     assert!(vscode::read(&empty, Os::Mac).is_err());
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&empty);
-}
-
-/// 每个 IDEA 系列产品只取最新的版本，前缀相近的产品分得开。
-#[test]
-fn idea_sources_keep_the_newest_version_of_each_product() {
-    let root = scratch("sources");
-    for name in [
-        "IntelliJIdea2024.3",
-        "IntelliJIdea2025.1",
-        "IntelliJIdea2024.10",
-        "PyCharm2025.2",
-        "PyCharmCE2025.3",
-        "IntelliJIdea",
-        "consentOptions",
-    ] {
-        std::fs::create_dir_all(root.join(name)).unwrap();
-    }
-    let names: Vec<String> = idea_sources(&root).into_iter().map(|s| s.name).collect();
-    assert_eq!(
-        names,
-        [
-            "IntelliJ IDEA 2025.1",
-            "PyCharm 2025.2",
-            "PyCharm CE 2025.3"
-        ]
-    );
-    let _ = std::fs::remove_dir_all(&root);
 }

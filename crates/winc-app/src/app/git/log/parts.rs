@@ -50,8 +50,9 @@ pub(crate) fn details_top(line_height: f32) -> f32 {
 /// 左侧分支面板的默认宽度（逻辑像素）：小号字约 24 个字符，常见的分支名（含远程名）写得下，
 /// 更长的截短，可拖动右边缘加宽。
 pub(crate) const BRANCHES_W: f32 = 200.0;
-/// 拖动后分支面板的最小、最大宽度（逻辑像素）。
-const BRANCHES_RANGE: (f32, f32) = (140.0, 480.0);
+/// 分支面板的最小宽度（逻辑像素）。没有固定的上限：长分支名可以一直拖宽，直到提交列表和详情
+/// 只剩各自的最小宽度（见 [`log_parts`]）。
+const BRANCHES_MIN: f32 = 140.0;
 
 /// 日志标签的几何。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,41 +78,40 @@ pub(crate) struct LogParts {
 }
 
 impl LogParts {
-    /// 显示、隐藏分支面板的按钮：面板开着时在左侧标题栏，关着时在列表标题栏最左边。
+    /// 显示、隐藏分支面板的按钮：固定在整条标题栏最左边，面板展开、收起途中不移动，也不被正在
+    /// 变窄的左侧标题裁掉。
     pub(crate) fn branches_button(&self) -> Rect {
-        let header = if self.branches_header.w > 0.0 {
-            self.branches_header
-        } else {
-            self.list_header
-        };
-        tool_in(header, 0, false)
+        tool_in(self.header, 0, false)
     }
 
     /// 提交列表标题栏右端从右往左的第 `i` 个按钮（从 0 起）。
     ///
-    /// 详情并排显示时从右往左是刷新、「⋯」；否则从右往左依次是详情栏开关、刷新、「⋯」。
+    /// 右端取列表标题栏的右边，但不越过详情栏开关：详情并排显示时从右往左是刷新、「⋯」，详情收起
+    /// 或上下排列时它们在开关左边；详情展开、收起途中随列表标题栏的右边连续移动。
     fn list_tool(&self, i: usize) -> Rect {
-        tool_in(self.list_header, i, true)
+        let right = self.list_header.right().min(self.details_toggle().x + 6.0);
+        let x = self.list_header.x;
+        tool_in(
+            Rect::new(x, self.header.y, right - x, self.header.h),
+            i,
+            true,
+        )
     }
 
-    /// 详情栏开关：详情并排显示时在整条标题栏最右边（详情标题栏右端），否则在列表标题栏最右边。
+    /// 详情栏开关：固定在整条标题栏最右边，详情展开、收起途中不移动，也不被正在变窄的右侧标题
+    /// 裁掉。
     pub(crate) fn details_toggle(&self) -> Rect {
-        if self.details_header.w > 0.0 {
-            tool_in(self.details_header, 0, true)
-        } else {
-            self.list_tool(0)
-        }
+        tool_in(self.header, 0, true)
     }
 
-    /// 刷新按钮：始终在列表标题栏右端。详情并排时是该栏最右边；否则在详情栏开关的左边。
+    /// 刷新按钮：在列表标题栏右端，详情栏开关的左边。
     pub(crate) fn refresh_button(&self) -> Rect {
-        self.list_tool(if self.details_header.w > 0.0 { 0 } else { 1 })
+        self.list_tool(0)
     }
 
-    /// 选择显示哪几列的「⋯」按钮：在列表标题栏右端，刷新的左边；详情收起或上下排列时还在
-    /// 开关的左边。
+    /// 选择显示哪几列的「⋯」按钮：在列表标题栏右端，刷新的左边。
     pub(crate) fn columns_button(&self) -> Rect {
-        self.list_tool(if self.details_header.w > 0.0 { 1 } else { 2 })
+        self.list_tool(1)
     }
 
     /// 列表标题栏左侧各项最远画到的位置：「⋯」按钮左边留 8（逻辑像素）。
@@ -121,14 +121,10 @@ impl LogParts {
 
     /// 列表标题栏左侧的提交筛选输入框。
     ///
-    /// 分支面板关着时在面板开关右边；开着时开关在左侧标题栏，输入框从列表标题栏左端起。
+    /// 从列表标题栏左端起，但不压到分支面板开关；面板展开、收起途中随列表标题栏的左端连续移动。
     pub(crate) fn search(&self) -> Rect {
         let header = self.list_header;
-        let x = if self.branches_header.w > 0.0 {
-            header.x + 8.0
-        } else {
-            self.branches_button().right() + 6.0
-        };
+        let x = (header.x + 8.0).max(self.branches_button().right() + 6.0);
         // 列表标题栏从 `SEARCH_ROOMY` 窄到 `SEARCH_ROOMY - SEARCH_SPAN` 时，输入框按比例变窄，
         // 窄窗格里不超过右端工具按钮的左边界。
         let t = ((header.w - (SEARCH_ROOMY - SEARCH_SPAN)) / SEARCH_SPAN).clamp(0.0, 1.0);
@@ -200,15 +196,18 @@ pub(crate) fn log_parts(
 ) -> LogParts {
     let header = Rect::new(editor.x, editor.y, editor.w, LOG_HEADER);
     let body_h = (editor.h - LOG_HEADER).max(0.0);
-    let (min, max) = BRANCHES_RANGE;
     let details_need = if details_shown > 0.0 {
         DETAILS_MIN
     } else {
         0.0
     };
-    let width =
-        (branches_w.unwrap_or(BRANCHES_W).clamp(min, max)).min(editor.w - LIST_MIN - details_need);
-    let branches_w = if width >= min { width.round() } else { 0.0 };
+    let width = (branches_w.unwrap_or(BRANCHES_W).max(BRANCHES_MIN))
+        .min(editor.w - LIST_MIN - details_need);
+    let branches_w = if width >= BRANCHES_MIN {
+        width.round()
+    } else {
+        0.0
+    };
     let side = branches_w * branches;
     let branches = Rect::new(editor.x, header.bottom(), side, body_h);
     let editor = Rect::new(editor.x + side, editor.y, editor.w - side, editor.h);

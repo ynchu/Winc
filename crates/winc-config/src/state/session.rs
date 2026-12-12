@@ -69,6 +69,10 @@ pub(super) fn session_json(session: &Session) -> Json {
         if t.other_maximized {
             fields.push(("otherMaximized", Json::Bool(true)));
         }
+        // 竖向列表没有拖过时不写。
+        if t.list_width > 0.0 {
+            fields.push(("listWidth", number(t.list_width)));
+        }
         if let Some(right) = t.right {
             fields.push(("right", Json::Bool(right)));
         }
@@ -111,6 +115,10 @@ pub(super) fn session_json(session: &Session) -> Json {
     if !session.readonly.is_empty() {
         let files = session.readonly.iter().map(&path);
         items.push(("readOnly", Json::Array(files.collect())));
+    }
+    if !session.pinned.is_empty() {
+        let files = session.pinned.iter().map(&path);
+        items.push(("pinned", Json::Array(files.collect())));
     }
     items.extend(chosen_json(&session.languages).map(|json| ("languages", json)));
     items.extend(chosen_json(&session.encodings).map(|json| ("encodings", json)));
@@ -272,6 +280,7 @@ pub(super) fn read_session(
             open: t.get("open").and_then(Json::as_bool).unwrap_or(false),
             height: number("height").unwrap_or(0.0) as f32,
             width: number("width").unwrap_or(0.0) as f32,
+            list_width: number("listWidth").unwrap_or(0.0) as f32,
             maximized: t.get("maximized").and_then(Json::as_bool).unwrap_or(false),
             other_open: t.get("otherOpen").and_then(Json::as_bool).unwrap_or(false),
             other_maximized: t
@@ -298,6 +307,14 @@ pub(super) fn read_session(
     .filter_map(Json::as_str)
     .map(PathBuf::from)
     .collect();
+    let pinned = (s
+        .get("pinned")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten())
+    .filter_map(Json::as_str)
+    .map(PathBuf::from)
+    .collect();
     Some(Session {
         folder,
         tabs,
@@ -311,6 +328,7 @@ pub(super) fn read_session(
         python: s.get("python").and_then(Json::as_str).map(PathBuf::from),
         folders,
         readonly,
+        pinned,
         languages: read_chosen(s, "languages"),
         encodings: read_chosen(s, "encodings"),
         readonly_all: s.get("readOnlyAll").and_then(Json::as_bool) == Some(true),

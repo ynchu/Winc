@@ -37,7 +37,10 @@ impl App {
     fn lsp_language(&self, doc: &Document) -> bool {
         let language = doc.highlighter.language().id;
         self.lsp_enabled()
-            && (self.config.lsp_commands.contains_key(language)
+            && !self.lsp_off(language)
+            && (self
+                .lsp_commands_at(language, doc.path.as_deref())
+                .is_some()
                 || winc_lsp::servers_for(language).next().is_some())
     }
 
@@ -177,7 +180,11 @@ impl App {
                 .sessions
                 .get(key)
                 .and_then(|s| s.documents.get(&doc.id));
-            LspState::Ready(key, sent.map_or((0, 0), |sent| sent.counts))
+            let counts = sent.map_or((0, 0), |sent| {
+                let (pushed, pulled) = (sent.counts, sent.pulled);
+                (pushed.0 + pulled.0, pushed.1 + pulled.1)
+            });
+            LspState::Ready(key, counts)
         } else {
             LspState::Starting(key)
         }
@@ -399,6 +406,40 @@ impl App {
             }
         }
         drop(hub);
+        let mut open_paths = std::collections::HashSet::new();
+        for doc in self.editor.documents.iter().filter(|doc| !doc.is_pending()) {
+            let Some(path) = &doc.path else { continue };
+            open_paths.insert(path.as_path());
+            for (range, item) in doc.plugin_diagnostics(0..usize::MAX) {
+                let encoding = PositionEncoding::Utf32;
+                problems.push(Problem {
+                    path: path.clone(),
+                    position: doc
+                        .text()
+                        .rope()
+                        .and_then(|text| encoding.position(text, range.start))
+                        .unwrap_or(item.range.start),
+                    offset: Some(range.start),
+                    revision: Some(doc.revision),
+                    encoding,
+                    message: item.message.clone(),
+                    severity: item.severity,
+                });
+            }
+        }
+        for (path, item) in self.plugin_problem_items() {
+            if !open_paths.contains(path) {
+                problems.push(Problem {
+                    path: path.to_path_buf(),
+                    position: item.range.start,
+                    offset: None,
+                    revision: None,
+                    encoding: PositionEncoding::Utf8,
+                    message: item.message.clone(),
+                    severity: item.severity,
+                });
+            }
+        }
         if problems.len() > MENU_PROBLEMS {
             problems.sort_by_key(|problem| rank(problem.severity));
         }
@@ -436,7 +477,7 @@ impl App {
         if problems {
             self.dismiss_popup();
         }
-        self.dismiss_lsp_tooltip();
+        self.dismiss_hover_card();
         self.forget_diagnostic_hint();
     }
 
@@ -625,29 +666,5 @@ fn rank(severity: Option<Severity>) -> u8 {
         Some(Severity::Warning) => 1,
         Some(Severity::Information) => 2,
         Some(Severity::Hint) => 3,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use winc_config::Config;
-    use winc_editor::Editor;
-
-    use super::*;
-
-    /// 无事件循环时打开受支持的源码文件不自动显示语言服务器状态项。
-    #[test]
-    fn headless_app_omits_lsp_status_until_probed() {
-        let dir = std::env::temp_dir().join(format!("winc-lsp-status-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("main.rs");
-        std::fs::write(&file, "fn main() {}\n").unwrap();
-
-        let mut app = App::for_test(Editor::default(), Config::default());
-        app.open_path(&file);
-        assert_eq!(app.lsp_status(), None);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

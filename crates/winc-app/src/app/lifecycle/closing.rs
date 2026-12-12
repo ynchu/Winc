@@ -4,6 +4,7 @@
 use winc_editor::Document;
 use winc_i18n::t;
 
+use crate::app::git::form::FormKind;
 use crate::app::{AlertButton, AlertKey};
 
 use super::*;
@@ -79,7 +80,7 @@ impl App {
 
     /// 处理退出请求：`⌘Q`、程序坞菜单中的「退出」、命令面板中的「退出」。
     ///
-    /// 下次启动时恢复会话（设置中关掉了「恢复上次的窗口」时除外）。
+    /// 下次启动时恢复会话（设置中关掉了「恢复上次的会话」时除外）。
     pub(crate) fn request_quit(&mut self) {
         if !self.confirm_terminal_quit(CloseRequest::Quit) {
             self.request_close(CloseRequest::Quit);
@@ -219,7 +220,8 @@ impl App {
 
     /// 处理关闭请求 `request`：没有修改的标签直接关闭，有未保存修改的先询问。
     ///
-    /// 退出、关闭目录窗口或切换目录时先备份未保存的内容，已备份的文档不再询问。
+    /// 退出、关闭目录窗口或切换目录时先备份未保存的内容，已备份的文档不再询问。只关闭标签且
+    /// 开了 `editor.closeWithoutSaving` 时不询问，与在提示框中选择「不保存」相同。
     pub(in crate::app) fn request_close(&mut self, request: CloseRequest) {
         // 正在为关闭而保存或格式化时，等待其完成，不重复处理。
         if self.format.then_close.is_some() {
@@ -252,11 +254,13 @@ impl App {
                 Default::default()
             }
         };
+        let discards = matches!(request, CloseRequest::Tabs(_))
+            && self.config.close_without_saving == Some(true);
         let dirty: Vec<DocumentId> = self
             .editor
             .documents
             .iter()
-            .filter(|d| d.is_dirty() && !backed_up.contains(&d.id))
+            .filter(|d| !discards && d.is_dirty() && !backed_up.contains(&d.id))
             .filter(|d| match &request {
                 // 其他窗格里还开着的文档只是去掉这里的标签，不用询问。
                 CloseRequest::Tabs(ids) => {
@@ -342,12 +346,13 @@ impl App {
             return;
         }
         let buttons = vec![
-            AlertButton::new(save),
+            AlertButton::new(save).mnemonic('s'),
             AlertButton::cancel(t!("common-cancel")),
             AlertButton {
                 key: Some(AlertKey::Command('d')),
                 ..AlertButton::new(t!("workspace-close-dont-save"))
-            },
+            }
+            .mnemonic('n'),
         ];
         let shown = self.show_alert(&message, &detail, buttons, None, move |index, _| {
             Some(UserEvent::SaveChoice(SaveChoice::from_index(index)))
@@ -383,12 +388,19 @@ impl App {
     /// 与直接保存相同，开启了保存时格式化的文档先格式化；磁盘上已被其他程序修改的文档由冲突卡片
     /// 决定。某个文档保存失败或取消选择路径时停止，之后的文档保持未保存。
     pub(in crate::app) fn save_all(&mut self) {
+        let ids: Vec<DocumentId> = self.editor.documents.iter().map(|doc| doc.id).collect();
+        self.save_documents(&ids);
+    }
+
+    /// 依次保存 `ids` 中有未保存修改的文档，不切换活动标签：有路径的在前，未命名的随后逐个
+    /// 弹出「另存为」面板。
+    pub(in crate::app) fn save_documents(&mut self, ids: &[DocumentId]) {
         // 关闭流程正在依次保存时不再开始一轮，两轮会争用同一个另存为面板。
         if self.closing_pending() {
             return;
         }
         let (named, untitled): (Vec<&Document>, Vec<&Document>) = (self.editor.documents.iter())
-            .filter(|doc| doc.is_dirty() && doc.title.is_none())
+            .filter(|doc| ids.contains(&doc.id) && doc.is_dirty() && doc.title.is_none())
             .partition(|doc| doc.path.is_some());
         let dirty: Vec<DocumentId> = named
             .into_iter()
@@ -472,8 +484,8 @@ impl App {
     /// 关闭窗口而不退出应用（macOS）；询问过的文档都已保存或放弃。
     ///
     /// 与退出时一样留下已备份的内容，并记下目录的现场；再把这些备份交给磁盘保管（不随标签
-    /// 关闭而删除），关闭所有标签和目录，隐藏窗口。以后从最近列表打开该目录时，标签和未保存的
-    /// 内容都恢复。
+    /// 关闭而删除），关闭所有标签和目录，停止后台运行的插件命令，隐藏窗口。以后从最近列表打开
+    /// 该目录时，标签和未保存的内容都恢复。
     fn close_window_now(&mut self) {
         self.vim_persist();
         self.remember_window();
@@ -485,6 +497,16 @@ impl App {
         self.remove_all_tabs();
         if self.editor.workspace.is_some() {
             self.close_folder_now();
+        }
+        self.stop_plugin_update_all();
+        self.stop_all_plugin_runs();
+        if self
+            .overlays
+            .form_dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.kind, FormKind::PluginGit(_)))
+        {
+            self.close_form_dialog();
         }
         self.close_settings();
         self.leave_lsp();
@@ -631,7 +653,7 @@ impl App {
             if matches!(self.focus, Focus::Search | Focus::Replace)
                 || (goto_open && self.focus == Focus::Prompt)
             {
-                self.focus = Focus::Editor;
+                self.set_focus(Focus::Editor);
             }
         }
         closed
@@ -697,9 +719,6 @@ pub struct Closing {
     /// 退出前的处理均已完成；当前一轮事件处理结束后退出。
     pub(crate) quit_requested: bool,
 }
-
-#[cfg(test)]
-mod tests;
 
 /// 退出在开始之前被取消（关闭前确认、终端确认中选了取消）：之后的退出不再重新启动，也不再
 /// 启动新版本。

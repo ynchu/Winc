@@ -16,7 +16,7 @@ use winc_editor::definition::{self, Finder, Kind};
 use winc_editor::usages::{self, Filter};
 use winc_editor::{FileResult, MAX_SEARCH_THREADS, ProjectSearch, Query};
 use winc_i18n::t;
-use winc_syntax::{Language, LineState};
+use winc_syntax::{Language, Token};
 
 use super::*;
 use crate::layout::SidebarView;
@@ -47,9 +47,11 @@ pub struct Place {
 pub enum PlacesKind {
     /// 多处定义。
     Definitions,
+    /// 多处实现（语言服务器查找的接口、抽象方法等的实现）。
+    Implementations,
     /// 一个名字的多处用法（在定义上转到定义时）。
     Usages,
-    /// 一个文件中的书签。
+    /// 整个工作区的书签。
     Bookmarks,
     /// 在文件中查找的各处匹配。
     Search,
@@ -60,6 +62,7 @@ impl PlacesKind {
     pub fn title(self) -> &'static str {
         match self {
             PlacesKind::Definitions => t!("editor-places-definitions"),
+            PlacesKind::Implementations => t!("editor-places-implementations"),
             PlacesKind::Usages => t!("editor-places-usages"),
             PlacesKind::Bookmarks => t!("editor-places-bookmarks"),
             PlacesKind::Search => t!("workspace-search-dock-tab"),
@@ -70,6 +73,7 @@ impl PlacesKind {
     pub fn count(self, n: usize) -> String {
         match self {
             PlacesKind::Definitions => t!("editor-places-definitions-count", count = n),
+            PlacesKind::Implementations => t!("editor-places-implementations-count", count = n),
             PlacesKind::Usages => t!("editor-places-usages-count", count = n),
             PlacesKind::Bookmarks => t!("editor-places-bookmarks-count", count = n),
             PlacesKind::Search => t!("editor-places-search-count", count = n),
@@ -108,7 +112,7 @@ impl Places {
         }
     }
 
-    /// 返回还没有条目的书签列表，由调用方按文档的书签填入。
+    /// 返回还没有条目的书签列表，由调用方按工作区的书签填入。
     pub fn bookmarks() -> Places {
         Places {
             kind: PlacesKind::Bookmarks,
@@ -155,8 +159,6 @@ pub struct DefinitionSearch {
     filter: Arc<Filter>,
     /// 第二阶段：后台线程剔除不算数的命中后送回的结果；为 `None` 时还在第一阶段。
     filtering: Option<mpsc::Receiver<Vec<FileResult>>>,
-    /// 发起查找的文件的语言，用于对结果排序。
-    language: &'static Language,
     /// 发起查找的文件。
     ///
     /// 该文件已查过，结果中排除；与该文件同一目录的结果排在前面。
@@ -187,27 +189,49 @@ pub struct DefinitionSearch {
 }
 
 impl App {
-    /// 返回绘制 `path` 第 `line` 行代码（浮窗、搜索结果中的一行）用的语言和行首的高亮状态。
-    ///
-    /// 文件已打开时用文档的语言和已推算出的状态：块注释、Vue 的 `<script>` 这类跨行结构中的行
-    /// 也能着色。文件没有打开时用搜索结果在后台推算好的状态（见 `search_dialog/rows.rs`）；都没有
-    /// 时按文件名识别语言，从 `Normal` 开始。
-    pub(crate) fn place_highlight(
-        &self,
-        path: &Path,
-        line: usize,
-    ) -> (&'static Language, LineState) {
-        let open = (self.editor.documents.iter()).find(|d| d.path.as_deref() == Some(path));
-        match open {
-            Some(doc) => (
-                doc.highlighter.language(),
-                doc.known_highlight_state(line).unwrap_or(LineState::Normal),
-            ),
-            None => (
-                winc_syntax::detect(&winc_editor::display_name(path)),
-                (self.search_dialog.rows.state(path, line)).unwrap_or(LineState::Normal),
-            ),
-        }
+    /// 返回预览文字内的着色范围，按原文中的起点换算。
+    pub(crate) fn place_highlight(&self, place: &Place) -> Vec<Token> {
+        let mut tokens = Vec::new();
+        let open = self
+            .editor
+            .documents
+            .iter()
+            .find(|d| d.path.as_ref() == Some(&place.path));
+        let indent = match open {
+            Some(doc)
+                if place.line < doc.text().line_count()
+                    && doc.known_highlight_tokens(place.line, &mut tokens) =>
+            {
+                crate::app::workspace::search_dialog::rows::indent(doc, place.line)
+            }
+            _ => match self.search_dialog.rows.tokens(&place.path, place.line) {
+                Some(row) => {
+                    tokens.clone_from(&row.tokens);
+                    row.indent
+                }
+                None => {
+                    let name = winc_editor::display_name(&place.path);
+                    let language = self.editor.detect_language(&name);
+                    return winc_syntax::highlight_block(language, &place.preview)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                }
+            },
+        };
+        let offset = place
+            .col
+            .zip(place.marks.first())
+            .map_or(indent as isize, |(col, mark)| {
+                col as isize - mark.start as isize
+            });
+        let len = place.preview.chars().count();
+        tokens.retain_mut(|token| {
+            token.start = (token.start as isize - offset).clamp(0, len as isize) as usize;
+            token.end = (token.end as isize - offset).clamp(0, len as isize) as usize;
+            token.start < token.end
+        });
+        tokens
     }
 
     /// 返回光标所在名字的字符范围（有选区时为选区）；光标处没有名字时返回 `None`。
@@ -282,6 +306,7 @@ impl App {
         ) else {
             return;
         };
+        let filter = filter.with_file_types(self.editor.file_associations());
         let caret = doc.selection.head;
         let (caret_line, caret_col) = doc.text().pos_to_line_col(caret);
         let path = doc.path.clone();
@@ -349,24 +374,25 @@ impl App {
 
         let at_caret = !here.is_empty();
         let from = path.unwrap_or_default();
-        self.search_definition((name, language, filter), from, at_caret, receiver);
+        self.search_definition((name, filter), from, at_caret, receiver);
     }
 
     /// 在项目中查找名字 `name` 的定义，不看当前文件（差异中只读的一侧没有对应的文档）；
     /// `language` 决定声明的写法。
     pub(in crate::app) fn definition_by_name(&mut self, name: String, language: &'static Language) {
-        let Some(filter) = Filter::new(&name, language) else {
+        let types = self.editor.file_associations();
+        let Some(filter) = Filter::new(&name, language).map(|f| f.with_file_types(types)) else {
             return;
         };
-        self.search_definition((name, language, filter), PathBuf::new(), false, None);
+        self.search_definition((name, filter), PathBuf::new(), false, None);
     }
 
-    /// 在项目中后台查找名字 `name`（语言 `language`，判断器 `filter`）的定义：`from` 是发起查找的
+    /// 在项目中后台查找名字 `name`（判断器 `filter`）的定义：`from` 是发起查找的
     /// 文件，`at_caret` 为该文件中是否有这个名字的定义，`receiver` 见
     /// [`DefinitionSearch::receiver`]。没有打开目录时提示没有定义。
     fn search_definition(
         &mut self,
-        (name, language, filter): (String, &'static Language, Filter),
+        (name, filter): (String, Filter),
         from: PathBuf,
         at_caret: bool,
         receiver: Option<(String, Option<Place>)>,
@@ -380,7 +406,6 @@ impl App {
             name,
             filter: Arc::new(filter),
             filtering: None,
-            language,
             from,
             at_caret,
             usages_of: None,
@@ -470,7 +495,6 @@ impl App {
             name,
             filter: Arc::new(filter),
             filtering: None,
-            language: doc.highlighter.language(),
             from: doc.path.clone().unwrap_or_default(),
             at_caret: true,
             usages_of: Some(line),
@@ -632,7 +656,7 @@ impl App {
                     (
                         named,
                         p.path != *from,
-                        definition::rank(&p.path, search.language, &dir),
+                        definition::rank(&p.path, &search.filter, &dir),
                     )
                 };
                 key(a)
@@ -754,7 +778,7 @@ impl App {
         if self.editor.active().is_none() {
             return;
         }
-        self.focus = Focus::Editor;
+        self.set_focus(Focus::Editor);
         self.when_loaded(move |app| app.go_to(line, col, len));
     }
 
@@ -765,7 +789,7 @@ impl App {
         if self.editor.active().is_none() {
             return;
         }
-        self.focus = Focus::Editor;
+        self.set_focus(Focus::Editor);
         self.when_loaded(move |app| app.go_to_target(target));
     }
 
@@ -794,6 +818,7 @@ impl App {
         self.overlays.picker.folders = false;
         self.overlays.picker.recent_files = false;
         self.overlays.picker.languages = false;
+        self.overlays.picker.snippets = false;
         self.overlays.picker.python = None;
         self.overlays.picker.notices = false;
         self.overlays.picker.vim_list = None;
@@ -809,7 +834,7 @@ impl App {
         self.overlays.picker.open = true;
         self.overlays.picker.doc = self.editor.active().map(|d| d.id);
         self.overlays.picker.input.set_text("");
-        self.focus = Focus::Picker;
+        self.set_focus(Focus::Picker);
         self.picker_refresh();
         self.relayout();
         self.reset_blink();
@@ -844,12 +869,13 @@ impl App {
             return;
         };
         let place = places.items.swap_remove(i);
+        // 书签列表中排在最前的是打开浮窗时的当前文档。
+        let first = self.overlays.picker.doc;
         // 列表已经取走，关闭面板时不保留淡出的影子：选中一项后就跳转过去，视图已经换了位置，
         // 影子没有意义。
         self.close_picker();
         if places.kind == PlacesKind::Bookmarks {
-            // 书签只跳转到所在行，不选中文字。
-            self.jump_to(place.line, 0, 0);
+            self.open_bookmark(first, &place.path, place.line);
         } else {
             self.open_place(&place, &places.name);
         }
@@ -896,7 +922,7 @@ impl App {
             self.set_sidebar(true);
         }
         self.global_changed(true);
-        self.focus = Focus::Results;
+        self.set_focus(Focus::Results);
         self.relayout();
         self.request_redraw();
     }
@@ -953,7 +979,7 @@ fn filter_file(
             Err(_) => return,
         },
     };
-    let language = usages::language_of(&file.path, &text);
+    let language = filter.language_of(&file.path, &text);
     let positions: Vec<(usize, usize)> = file
         .matches
         .iter()

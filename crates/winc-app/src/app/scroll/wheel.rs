@@ -140,6 +140,8 @@ pub struct Wheel {
     pub(crate) glide: Option<WheelGlide>,
     /// 调整字号时累计的滚动量（档），满一档调整一次。
     pub(in crate::app) zoom: f32,
+    /// 双指捏合调整字号时累计的缩放量（相对变化），满一档调整一次。
+    pub(in crate::app) pinch: f32,
     /// 当前的触控板手势是否用于调整字号。
     pub(in crate::app) zooming: bool,
     /// 上一次触控板滚动事件的时刻，用于区分两次手势。
@@ -184,7 +186,7 @@ impl App {
         if self.lsp_tip_wheel(delta) {
             return;
         }
-        self.dismiss_lsp_tooltip();
+        self.dismiss_hover_card();
         self.scroll_by_wheel(delta, false);
     }
 
@@ -273,7 +275,7 @@ impl App {
             return false;
         };
         let (mouse_x, mouse_y) = self.pointer.mouse;
-        (x.abs() >= 1.0 || y.abs() >= 1.0) && self.terminal_dock_at(mouse_x, mouse_y).is_none()
+        (x.abs() >= 1.0 || y.abs() >= 1.0) && !self.terminal_contains(mouse_x, mouse_y)
     }
 
     /// 鼠标滚轮滚动一格的距离（逻辑像素），依次为横向和竖直。
@@ -285,7 +287,7 @@ impl App {
     /// - 其他系统上为 `WHEEL_NOTCH`。
     pub(in crate::app) fn wheel_step(&self) -> (f32, f32) {
         let (x, y) = self.pointer.mouse;
-        if self.terminal_dock_at(x, y).is_some() {
+        if self.terminal_contains(x, y) {
             return (
                 self.metrics.terminal_cell * 3.0,
                 self.fonts.terminal_line_height * 3.0,

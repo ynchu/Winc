@@ -12,6 +12,7 @@ impl Action {
             | GoToSymbol
             | GoToLine
             | GoToDefinition
+            | GoToImplementation
             | OpenLink
             | FindReferences
             | GoBack
@@ -23,17 +24,54 @@ impl Action {
             | RecentNotices
             | KeyboardShortcuts
             | RecordKeys
+            | NewPlugin
+            | EditSnippets
+            | EditProjectSnippets
             | InstallShellCommand
             | UninstallShellCommand => Group::General,
-            NewFile | OpenFile | OpenFolder | OpenProject | AddFolder | SaveProjectAs
-            | RemoteConnect | RemoteDisconnect | Save | SaveAs | SaveAll | CloseTab
-            | CloseOtherTabs | CloseAllTabs | ReopenClosed | NextTab | PreviousTab | FocusTab1
-            | FocusTab2 | FocusTab3 | FocusTab4 | FocusTab5 | FocusTab6 | FocusTab7 | FocusTab8
-            | FocusTab9 | SwitchTab | SwitchTabBack | CloseFolder | CloseWindow | CopyPath
-            | CopyRelativePath | CopyFileName | CopyAsPrompt | RevealInFinder | CopyActivePath
-            | CopyKeyPath | RevealActiveFile | RevealActiveInTree | OpenInTerminal | Quit => {
-                Group::File
-            }
+            NewFile
+            | OpenFile
+            | OpenFolder
+            | OpenProject
+            | AddFolder
+            | SaveProjectAs
+            | RemoteConnect
+            | RemoteDisconnect
+            | RemoteForwardPort
+            | Save
+            | SaveWithoutFormatting
+            | SaveAs
+            | SaveAll
+            | CloseTab
+            | CloseOtherTabs
+            | CloseAllTabs
+            | ReopenClosed
+            | NextTab
+            | PreviousTab
+            | FocusTab1
+            | FocusTab2
+            | FocusTab3
+            | FocusTab4
+            | FocusTab5
+            | FocusTab6
+            | FocusTab7
+            | FocusTab8
+            | FocusTab9
+            | SwitchTab
+            | SwitchTabBack
+            | CloseFolder
+            | CloseWindow
+            | CopyPath
+            | CopyRelativePath
+            | CopyFileName
+            | CopyAsPrompt
+            | RevealInFinder
+            | CopyActivePath
+            | CopyKeyPath
+            | RevealActiveFile
+            | RevealActiveInTree
+            | OpenInTerminal
+            | Quit => Group::File,
             NewWindow
             | ReloadFromDisk
             | Restart
@@ -49,6 +87,7 @@ impl Action {
             | Paste
             | SelectAll
             | ToggleComment
+            | ToggleBlockComment
             | MarkdownBold
             | MarkdownItalic
             | MarkdownCode
@@ -64,6 +103,7 @@ impl Action {
             | MarkdownQuote
             | MarkdownOrderedList
             | MarkdownBulletList
+            | MarkdownToggleTask
             | MarkdownCodeBlock
             | MarkdownMathBlock
             | MarkdownTable
@@ -83,6 +123,10 @@ impl Action {
             | CursorEnd
             | CursorLineStart
             | CursorLineEnd
+            | CursorParagraphUp
+            | CursorParagraphDown
+            | SelectParagraphUp
+            | SelectParagraphDown
             | DeleteLeft
             | DeleteRight
             | DeleteAllRight
@@ -132,6 +176,7 @@ impl Action {
             | DetectIndentation
             | ChangeEndOfLine
             | ChangeLanguageMode
+            | InsertSnippet
             | Fold
             | Unfold
             | ToggleFold
@@ -393,8 +438,15 @@ impl Action {
             | Action::NextError
             | Action::PreviousError
             | Action::SendToTerminal => Some(Module::Terminal),
-            Action::RemoteConnect | Action::RemoteDisconnect => Some(Module::Remote),
-            Action::LspStart
+            Action::RemoteConnect | Action::RemoteDisconnect | Action::RemoteForwardPort => {
+                Some(Module::Remote)
+            }
+            Action::InsertSnippet
+            | Action::NewPlugin
+            | Action::EditSnippets
+            | Action::EditProjectSnippets => Some(Module::Plugins),
+            Action::GoToImplementation
+            | Action::LspStart
             | Action::LspStop
             | Action::LspRestart
             | Action::LspNextProblem

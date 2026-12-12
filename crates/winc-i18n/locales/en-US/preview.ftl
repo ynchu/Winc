@@ -57,7 +57,7 @@ preview-svg-missing-text-path = text on paths
 preview-markdown-image-alt = Image
 preview-markdown-diagram-expand = Show All
 preview-markdown-diagram-collapse = Show Less
-preview-markdown-code-copied = Copied code
+preview-markdown-copied = Copied
 preview-markdown-link-hint = { $key }-click to open
 preview-markdown-heading-not-found = This heading isn’t in the document
 preview-markdown-toc-pin = Pin Heading List
@@ -116,7 +116,7 @@ preview-epub-chapter-damaged = Can’t read “{ $name }”: the file is damaged
 
 ## PDF preview
 
-preview-pdf-unsupported = PDF preview isn’t supported on this system
+preview-pdf-needs-poppler = Install poppler-utils to preview PDF files
 preview-pdf-invalid = Not a valid PDF file
 preview-pdf-zoom = PDF zoom { $zoom }%
 preview-pdf-page = Page { $page } of { $total }
@@ -150,6 +150,9 @@ latex-rc-run = Run the Project’s latexmkrc…
 preview-slash-heading-1 = Heading 1
 preview-slash-heading-2 = Heading 2
 preview-slash-heading-3 = Heading 3
+preview-slash-heading-4 = Heading 4
+preview-slash-heading-5 = Heading 5
+preview-slash-heading-6 = Heading 6
 preview-slash-bullet = Bulleted List
 preview-slash-ordered = Numbered List
 preview-slash-task = Task List

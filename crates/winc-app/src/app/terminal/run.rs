@@ -26,6 +26,12 @@ use crate::app::input::context_menu::{MenuButton, MenuTarget};
 use crate::app::lifecycle::alert::AlertButton;
 use crate::app::{App, UserEvent};
 
+mod plugin;
+
+#[cfg(all(test, unix))]
+pub(in crate::app) use plugin::run_background;
+pub(in crate::app) use plugin::{PluginCommandContext, background_process};
+
 /// 传给辅助进程的环境变量，每项是（键，值）。
 type Env = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -41,7 +47,7 @@ pub(crate) enum RunButton {
 }
 
 /// 一个运行配置和它所属的目录。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RunEntry {
     /// 配置所属的目录（打开的目录或附加的目录）：相对的工作目录相对于它，用户同意运行的记录
     /// 也按它区分。
@@ -49,12 +55,19 @@ pub(crate) struct RunEntry {
     pub config: RunConfig,
     /// 配置是从项目文件识别出来的，不是写在配置文件里的。
     pub detected: bool,
+    /// 插件命令的完整标识，项目配置没有该标识。
+    pub plugin: Option<Box<crate::app::plugins::PluginCommand>>,
 }
 
 impl RunEntry {
+    /// 展开配置后使用的工作目录。
+    pub(in crate::app) fn working_directory(&self) -> PathBuf {
+        run_working_directory(&self.config, &self.folder)
+    }
+
     /// 是否是同一个配置：所属目录和名字相同（内容可能已经改了）。
     fn same(&self, folder: &Path, name: &str) -> bool {
-        self.folder == folder && self.config.name == name
+        self.plugin.is_none() && self.folder == folder && self.config.name == name
     }
 }
 
@@ -98,6 +111,8 @@ struct Loaded {
     list: Vec<RunEntry>,
     /// 遇到的问题，每项是一条完整的提示。
     problems: Vec<String>,
+    /// 读取之前新建了哪个目录的配置文件，以及结果（是否新建）：见 [`App::edit_run_configs`]。
+    created: Option<(PathBuf, std::io::Result<bool>)>,
 }
 
 impl RunConfigs {
@@ -136,6 +151,7 @@ fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<String>) {
             folder: folder.clone(),
             config,
             detected,
+            plugin: None,
         }));
         messages.extend(problems.iter().map(|problem| {
             let problem = problem.as_str();
@@ -172,6 +188,10 @@ pub(super) struct RunStart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShellKind {
     Posix,
+    /// fish：单引号内的 `\` 和 `'` 前要加 `\`。
+    Fish,
+    /// Nushell：单引号内不能转义，参数写在双引号内。
+    Nu,
     PowerShell,
     Cmd,
     /// `wsl.exe`：命令在发行版内由用户的 shell 执行。
@@ -186,21 +206,81 @@ fn shell_kind(program: &[u8]) -> ShellKind {
         "pwsh" | "powershell" => ShellKind::PowerShell,
         "cmd" => ShellKind::Cmd,
         "wsl" => ShellKind::Wsl,
+        "fish" => ShellKind::Fish,
+        "nu" => ShellKind::Nu,
         _ => ShellKind::Posix,
     }
 }
 
 /// 给参数加上 `kind` 对应的 shell 的引号，使它按原样传给程序。
+///
+/// PowerShell 中的参数一律写成单引号字符串：未加引号的 `,` 构成数组，`@` 开头是展开，`--%`
+/// 之后不再解析。以 `=` 开头的参数也加引号，zsh 会把未加引号的 `=name` 换成程序的路径。
 fn quote(arg: &str, kind: ShellKind) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c);
-    if !arg.is_empty() && arg.chars().all(plain) {
+    if kind != ShellKind::PowerShell
+        && !arg.is_empty()
+        && !arg.starts_with('=')
+        && arg.chars().all(plain)
+    {
         return arg.to_owned();
     }
     match kind {
         ShellKind::Posix | ShellKind::Wsl => format!("'{}'", arg.replace('\'', r"'\''")),
-        ShellKind::PowerShell => format!("'{}'", arg.replace('\'', "''")),
-        ShellKind::Cmd => format!("\"{}\"", arg.replace('"', "\"\"")),
+        ShellKind::Fish => format!("'{}'", fish_single(arg)),
+        ShellKind::Nu => format!("\"{}\"", nu_double(arg)),
+        ShellKind::PowerShell => format!("'{}'", powershell_single(arg)),
+        ShellKind::Cmd => format!("\"{}\"", msvcrt_quoted(arg)),
     }
+}
+
+/// 返回 cmd 双引号内表示 `text` 的写法。程序按 Microsoft C 运行库的规则拆分命令行：`"` 前的
+/// 一串 `\` 要加倍才表示自身，包括结尾的右引号之前的那一串。`"` 本身写成 `""`。
+fn msvcrt_quoted(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    let mut backslashes = 0;
+    for c in text.chars() {
+        match c {
+            '\\' => {
+                backslashes += 1;
+                continue;
+            }
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+                quoted.push_str("\"\"");
+            }
+            _ => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes));
+                quoted.push(c);
+            }
+        }
+        backslashes = 0;
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+    quoted
+}
+
+/// 返回 PowerShell 单引号内表示 `text` 的写法：PowerShell 把 `'` 与 U+2018 至 U+201B 都当作
+/// 单引号，各自重复一次。
+fn powershell_single(text: &str) -> String {
+    let mut literal = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            literal.push(c);
+        }
+        literal.push(c);
+    }
+    literal
+}
+
+/// 返回 fish 单引号内表示 `text` 的写法：`\` 和 `'` 前加 `\`。
+fn fish_single(text: &str) -> String {
+    text.replace('\\', r"\\").replace('\'', r"\'")
+}
+
+/// 返回 Nushell 双引号内表示 `text` 的写法：`\` 和 `"` 前加 `\`。
+fn nu_double(text: &str) -> String {
+    text.replace('\\', r"\\").replace('"', r#"\""#)
 }
 
 /// 拼出交给 shell 的命令行：命令加上加了引号的参数。
@@ -241,51 +321,163 @@ fn banner(config: &RunConfig, kind: ShellKind) -> Vec<u8> {
 /// 返回运行 `config` 的启动方式和完整的环境变量；`env` 是继承的环境。
 ///
 /// 命令由用户的 shell 执行，和在终端里输入一样可以使用别名、管道和配置文件设置的 `PATH`。环境变量
-/// 不经 `wsl.exe` 传递，在发行版内的命令行中设置。
+/// 不经 `wsl.exe` 传递，在发行版内的命令行中设置。`root` 在远端主机上时命令在那台主机上运行，
+/// 环境变量也在那里设置（见 [`remote::remote_run`]），`env` 原样交给本机的 `ssh`。
+#[cfg(test)]
 fn run_launch(
     config: &RunConfig,
     root: &Path,
     shell: Option<&str>,
     windows: bool,
-    mut env: Env,
+    env: Env,
 ) -> (Launch, Env) {
-    let dir = config
-        .cwd
-        .as_ref()
-        .map_or(root.to_path_buf(), |cwd| root.join(cwd));
+    run_launch_mode(config, root, shell, windows, env, true, None)
+}
+
+/// 返回运行 `config` 的启动方式和完整的环境变量。`terminal` 为假时 POSIX shell 以 `-c` 运行，
+/// 不读取登录脚本，环境由调用方给出。`plugin` 在运行插件命令时给出取机密值的环境变量名：它们
+/// 经 `WSLENV` 传入发行版，在远程主机上由标准输入给出，见 [`plugin::secret_input`]。
+fn run_launch_mode(
+    config: &RunConfig,
+    root: &Path,
+    shell: Option<&str>,
+    windows: bool,
+    mut env: Env,
+    terminal: bool,
+    plugin: Option<&[&str]>,
+) -> (Launch, Env) {
+    // 项目的运行配置在远端主机上由那里的登录 shell 执行。
+    if plugin.is_none()
+        && terminal
+        && let Some(launch) = remote::remote_run(config, root)
+    {
+        return (launch, env);
+    }
+    let dir = run_working_directory(config, root);
+    if let Some(at) = winc_backend::locate(&dir) {
+        return (
+            plugin::remote_run_launch(
+                &at,
+                config,
+                terminal,
+                plugin.is_some(),
+                plugin.unwrap_or_default(),
+            ),
+            env,
+        );
+    }
+    let secrets = plugin.unwrap_or_default();
+    let plugin = plugin.is_some();
     let dir = os_bytes(dir.as_os_str());
     // 默认 shell 是本机的命令：目录在 WSL 发行版中时命令在发行版内运行。
     let shell = shell.filter(|_| default_shell_applies(&dir, windows));
     let mut launch = launch(shell, dir, windows, Integration::Off);
     let kind = launch_kind(&launch, windows);
-    let mut line = command_line(config, kind);
+    let line = command_line(config, kind);
     let args: Vec<String> = match kind {
-        ShellKind::Posix => vec!["-i".into(), "-c".into(), line],
+        ShellKind::Posix | ShellKind::Fish | ShellKind::Nu if terminal => {
+            vec!["-i".into(), "-c".into(), line]
+        }
+        ShellKind::Posix | ShellKind::Fish | ShellKind::Nu => vec!["-c".into(), line],
+        ShellKind::PowerShell if plugin && windows => vec![
+            "-NoLogo".into(),
+            "-EncodedCommand".into(),
+            winc_backend::remote::encode_powershell(&line),
+        ],
         ShellKind::PowerShell => vec!["-NoLogo".into(), "-Command".into(), line],
+        ShellKind::Cmd if plugin && windows => vec![
+            "/D".into(),
+            "/V:OFF".into(),
+            "/S".into(),
+            "/C".into(),
+            format!("\"{line}\""),
+        ],
         ShellKind::Cmd => vec!["/C".into(), line],
         ShellKind::Wsl => {
-            for (key, value) in config.env.iter().rev() {
-                line.insert_str(0, &format!("export {key}={}; ", quote(value, kind)));
-            }
-            let script = r#"exec "${SHELL:-/bin/sh}" -lic "$1""#;
-            let args = ["--exec", "sh", "-c", script, "sh"];
-            args.into_iter().map(str::to_owned).chain([line]).collect()
+            let script = if terminal {
+                r#"command=$1; shift; exec env -- "$@" "${SHELL:-/bin/sh}" -lic "$command""#
+            } else {
+                r#"command=$1; shift; exec env -- "$@" "${SHELL:-/bin/sh}" -lc "$command""#
+            };
+            // 插件的命令行按 POSIX shell 的规则写出，交给 `/bin/sh` 执行，登录 shell 只解释固定的
+            // 一行，提供登录环境。
+            let (command, line) = if plugin {
+                let line = match terminal {
+                    true => line,
+                    false => plugin::watched_line(&line),
+                };
+                let line = format!("{}={line}", plugin::RUN_LINE);
+                (plugin::LOGIN_RUN.to_owned(), Some(line))
+            } else {
+                (line, None)
+            };
+            ["--exec", "sh", "-c", script, "sh"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain([command])
+                .chain(
+                    (config.env.iter())
+                        .filter(|(key, _)| !secrets.contains(&key.as_str()))
+                        .map(|(key, value)| format!("{key}={value}")),
+                )
+                .chain(line)
+                .collect()
         }
     };
     launch.args.extend(args.into_iter().map(String::into_bytes));
-    if kind != ShellKind::Wsl {
-        for (key, value) in &config.env {
-            env.retain(|(old, _)| {
-                if windows {
-                    !old.eq_ignore_ascii_case(key.as_bytes())
-                } else {
-                    old != key.as_bytes()
-                }
-            });
-            env.push((key.clone().into_bytes(), value.clone().into_bytes()));
-        }
+    if plugin && windows && kind == ShellKind::Cmd {
+        let index = launch.args.len() - 1;
+        launch
+            .args
+            .insert(index, winc_pty::protocol::RAW_CMD_TAIL.to_vec());
+    }
+    // cmd 默认先在当前目录中查找程序，插件命令的工作目录可能是项目或插件目录，只按 `PATH` 查找。
+    if plugin && windows && kind == ShellKind::Cmd {
+        let key = b"NoDefaultCurrentDirectoryInExePath";
+        env.retain(|(old, _)| !old.eq_ignore_ascii_case(key));
+        env.push((key.to_vec(), b"1".to_vec()));
+    }
+    let forwarded = |key: &str| kind != ShellKind::Wsl || secrets.contains(&key);
+    for (key, value) in config.env.iter().filter(|(key, _)| forwarded(key)) {
+        env.retain(|(old, _)| {
+            if windows {
+                !old.eq_ignore_ascii_case(key.as_bytes())
+            } else {
+                old != key.as_bytes()
+            }
+        });
+        env.push((key.clone().into_bytes(), value.clone().into_bytes()));
+    }
+    if kind == ShellKind::Wsl && !secrets.is_empty() {
+        share_with_wsl(&mut env, secrets);
     }
     (launch, env)
+}
+
+/// 在 `WSLENV` 中列出 `names`，使 `wsl.exe` 把这些变量传入发行版。`env` 中没有 `WSLENV` 时沿用
+/// 本进程的值。
+fn share_with_wsl(env: &mut Env, names: &[&str]) {
+    let at = (env.iter()).position(|(key, _)| key.eq_ignore_ascii_case(b"WSLENV"));
+    let mut list = match at {
+        Some(at) => env.remove(at).1,
+        None => std::env::var("WSLENV").unwrap_or_default().into_bytes(),
+    };
+    for name in names {
+        if !list.is_empty() {
+            list.push(b':');
+        }
+        list.extend_from_slice(name.as_bytes());
+        // `u`：只在从 Windows 进入发行版时传递。
+        list.extend_from_slice(b"/u");
+    }
+    env.push((b"WSLENV".to_vec(), list));
+}
+
+fn run_working_directory(config: &RunConfig, root: &Path) -> PathBuf {
+    config
+        .cwd
+        .as_ref()
+        .map_or_else(|| root.to_path_buf(), |cwd| root.join(cwd))
 }
 
 /// 记录用户同意运行 `config` 时使用的键：同一个文件中的各配置分别记录。
@@ -308,22 +500,37 @@ impl App {
     /// 同 [`App::reload_run_configs`]，配置读好换上后在界面线程上调用 `after`；期间换了目录时
     /// 不调用。
     fn reload_run_configs_then(&mut self, after: impl FnOnce(&mut App) + 'static) {
+        self.load_run_configs_then(None, after);
+    }
+
+    /// 同 [`App::reload_run_configs_then`]，给出 `create` 时先在后台为这个目录新建配置文件
+    /// （[`create_run_configs`]）再读取。目录可能在远端主机上，读写都不在界面线程上进行。
+    fn load_run_configs_then(
+        &mut self,
+        create: Option<PathBuf>,
+        after: impl FnOnce(&mut App) + 'static,
+    ) {
         self.run.loads += 1;
         self.run.after.push(Box::new(after));
         let load = self.run.loads;
         let folders = self.run_folders();
-        if folders.is_empty() {
+        if folders.is_empty() && create.is_none() {
             self.run_configs_loaded(Vec::new(), Vec::new());
             return;
         }
         let sender = self.run.results.0.clone();
         self.spawn_then(UserEvent::RunConfigsLoaded, move || {
+            let created = create.map(|folder| {
+                let result = create_run_configs(&folder);
+                (folder, result)
+            });
             let (list, problems) = load_folders(&folders);
             let _ = sender.send(Loaded {
                 load,
                 folders,
                 list,
                 problems,
+                created,
             });
         });
     }
@@ -337,9 +544,13 @@ impl App {
             .collect()
     }
 
-    /// 收取后台读好的运行配置：只采用最后一次读取的，期间换了目录的丢弃。
+    /// 收取后台读好的运行配置：只采用最后一次读取的，期间换了目录的丢弃。新建配置文件的结果
+    /// 总是处理（[`App::run_configs_created`]）。
     pub(in crate::app) fn poll_run_configs(&mut self) {
         while let Ok(loaded) = self.run.results.1.try_recv() {
+            if let Some((folder, result)) = loaded.created {
+                self.run_configs_created(folder, result);
+            }
             if loaded.load != self.run.loads {
                 continue;
             }
@@ -445,9 +656,6 @@ impl App {
 
     /// 运行当前选中的配置，已在运行时结束后重新运行；还没有配置时打开配置文件。
     pub(in crate::app) fn run_current_config(&mut self) {
-        if self.remote_has_no_run_configs() {
-            return;
-        }
         self.reload_run_configs_then(Self::run_loaded_config);
     }
 
@@ -504,13 +712,27 @@ impl App {
 
     /// 启动 `entry`：还在运行时先停止，退出后再启动；已退出的标签被新标签替换。
     pub(in crate::app) fn start_run(&mut self, entry: RunEntry) {
+        if let Some(command) = &entry.plugin
+            && !self.plugin_run_available(command, &entry.folder)
+        {
+            return;
+        }
         // 辅助进程退出了：先恢复其他标签，运行配置的旧标签随之消失。
         if self.terminal.crashed {
             self.restart_terminal_tab();
         }
         // 这个配置的标签在别的栏里：改用那一栏，在原来的标签里重新运行。
         let (folder, name) = (&entry.folder, &entry.config.name);
-        let has = |tab: &TermTab| tab.run.as_ref().is_some_and(|run| run.same(folder, name));
+        let has = |tab: &TermTab| {
+            tab.run.as_ref().is_some_and(|run| {
+                if let Some(plugin) = &entry.plugin {
+                    run.plugin.as_ref().is_some_and(|old| old.id == plugin.id)
+                        && run.folder == *folder
+                } else {
+                    run.same(folder, name)
+                }
+            })
+        };
         let column = (0..self.terminal.group_count())
             .find(|&at| self.terminal.group_tabs(at).iter().any(has));
         if let Some(at) = column {
@@ -534,11 +756,42 @@ impl App {
         }
         // 运行配置不经过交互式 shell 的集成脚本，不涉及 Python 环境的加载。
         let prompt = self.config.terminal_prompt != Some(false);
-        let env = environment(prompt, &super::python::TermPython::Found);
+        let env = environment(prompt, &super::python::TermPython::Found, false);
         let shell = self.config.terminal_shell.as_deref();
         let config = &entry.config;
-        let (launch, env) = run_launch(config, &entry.folder, shell, cfg!(windows), env);
-        let banner = banner(config, launch_kind(&launch, cfg!(windows)));
+        let plugin_shell = entry
+            .plugin
+            .as_ref()
+            .and_then(|_| plugin::plugin_local_shell(&entry.folder, shell));
+        let shell = plugin_shell.as_deref().or(shell);
+        let secrets = (entry.plugin.as_deref()).map(crate::app::plugins::secrets::secret_env);
+        let (launch, env) = run_launch_mode(
+            config,
+            &entry.folder,
+            shell,
+            cfg!(windows),
+            env,
+            true,
+            secrets.as_deref(),
+        );
+        let mut display;
+        let shown = match &entry.plugin {
+            Some(plugin)
+                if crate::app::plugins::program_platform(Some(&entry.folder))
+                    == Some(winc_config::plugin::Platform::Windows) =>
+            {
+                display = config.clone();
+                display.command.clone_from(&plugin.command.run.command);
+                &display
+            }
+            _ => config,
+        };
+        // 项目的运行配置在远端主机上由那里的登录 shell 执行，插件命令的写法见 `plugin`。
+        let kind = match &entry.plugin {
+            Some(_) => None,
+            None => remote::host_kind(&entry.folder),
+        };
+        let banner = banner(shown, kind.unwrap_or(launch_kind(&launch, cfg!(windows))));
         let label = self.run.label(&entry);
         self.terminal.run_queue.push(RunStart {
             entry,
@@ -609,34 +862,28 @@ impl App {
         }
     }
 
-    /// 打开的目录在远端主机上时提示没有运行配置并返回 `true`：配置中的命令只在本机的终端里运行。
-    fn remote_has_no_run_configs(&mut self) -> bool {
-        let remote = self.editor.root().is_some_and(winc_backend::is_remote);
-        if remote {
-            self.notify(NoticeKind::Warning, t!("terminal-run-remote"));
-        }
-        remote
-    }
-
     /// 打开当前配置所属目录（没有配置时是打开的目录）的运行配置文件，不存在时先用示例新建：这是
-    /// 唯一往项目里写文件的地方，由用户的操作触发。
+    /// 唯一往项目里写文件的地方，由用户的操作触发。文件在后台新建（目录可能在远端主机上），建好
+    /// 后打开（[`App::run_configs_created`]）。
     pub(in crate::app) fn edit_run_configs(&mut self) {
-        if self.remote_has_no_run_configs() {
-            return;
-        }
         let current = self.run.current().map(|entry| entry.folder.clone());
         let Some(folder) = current.or_else(|| self.editor.root().map(Path::to_path_buf)) else {
             return;
         };
-        match create_run_configs(&folder) {
+        self.load_run_configs_then(Some(folder), |_| {});
+    }
+
+    /// 后台为目录 `folder` 新建配置文件的结果 `result`（是否新建）：打开文件，新建的文件中的配置
+    /// 在读好后记为已同意，失败时提示。
+    fn run_configs_created(&mut self, folder: PathBuf, result: std::io::Result<bool>) {
+        match result {
             Ok(created) => {
                 self.open_path(&run_configs_path(&folder));
                 // 刚生成的命令来自 Winc，文件也已打开在用户面前。
-                self.reload_run_configs_then(move |app| {
-                    if created {
-                        app.trust_run_configs(&folder);
-                    }
-                });
+                if created {
+                    let trust = move |app: &mut App| app.trust_run_configs(&folder);
+                    self.run.after.push(Box::new(trust));
+                }
             }
             Err(error) => {
                 self.notify(
@@ -715,14 +962,18 @@ impl App {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 impl super::TerminalPanel {
-    /// 测试用：等着启动的配置数量。
-    pub(crate) fn run_waiting(&self) -> usize {
-        self.run_queue.len()
+    /// 测试用：返回等待启动的运行配置列表。
+    pub(crate) fn queued_run_configs(&self) -> Vec<&winc_config::RunConfig> {
+        self.run_queue
+            .iter()
+            .map(|start| &start.entry.config)
+            .collect()
     }
 }
 
+mod remote;
 mod script;
 
 #[cfg(test)]

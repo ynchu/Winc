@@ -474,9 +474,11 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
                 }
             })
             .flat_map(|at| t.group_tabs(at))
-            .filter_map(|tab| tab.unseen);
-        if let Some(failed) = unseen.reduce(|a, b| a || b) {
-            let dot = if failed { p.error } else { p.accent };
+            .filter_map(|tab| tab.group_mark())
+            .filter(|&mark| mark != crate::app::terminal::TabMark::Busy);
+        // 收起的终端里最要紧的一个点：运行中的不算。
+        if let Some(mark) = unseen.min() {
+            let dot = terminal::mark_color(p, mark);
             let at = Rect::new(pill.right() - 7.0, pill.y + 2.0, 5.0, 5.0);
             frame.rect_clipped(at, 2.5, dot.alpha(opacity), bar);
         }
@@ -498,8 +500,10 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
         let (pill, center) = icon_slot(bar, &mut right, BOX_INK, share);
         let connected = app.editor.root().is_some_and(winc_backend::is_remote);
         let hovered = enabled && app.pointer.hover == Hover::Status(item);
+        // 转发的菜单开着时按钮画成按下的样子。
+        let pressed = app.overlays.menu_button == Some(MenuButton::Status(item));
         frame.with_opacity(opacity, |frame| {
-            draw_button(frame, p, pill, bar, hovered, false);
+            draw_button(frame, p, pill, bar, hovered, pressed);
         });
         // 打开着远端目录而连接已断开、或对端迟迟没有响应时用提醒色。
         let troubled = (app.editor.root().and_then(winc_backend::locate)).is_some_and(|at| {
@@ -519,10 +523,14 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
 
-    draw_missed_notices(app, frame, bar, &mut right, &mut status_hits);
+    draw_notices_button(app, frame, bar, &mut right, &mut status_hits);
+    let plugin_hits = crate::view::plugin_buttons::draw_status_buttons(app, frame, bar, &mut right);
 
     // 只读开关位于远程按钮左侧；文档因自身的状态而只读时不显示。
-    if let Some(doc) = shown.filter(|doc| doc.can_lock()) {
+    // 只看 Markdown 预览时没有文本，同一个开关锁定预览里的编辑。
+    let lock_doc = (shown.filter(|doc| doc.can_lock()))
+        .or_else(|| doc.filter(|doc| doc.preview_lockable() && !combined));
+    if let Some(doc) = lock_doc {
         let item = StatusItem::ReadOnly;
         let (pill, center) = icon_slot(bar, &mut right, LOCK_INK, 1.0);
         let locked = doc.readonly_reason().is_some();
@@ -555,6 +563,63 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
         &mut right,
         &mut status_hits,
     );
+
+    // Git 模块开着、目录在仓库里时是工作树（有多个位置时）和分支名，分支名有上游时跟着领先落后的
+    // 提交数，有分支操作在跑时跟着在做什么。点击弹出系统菜单。开关模块、换仓库时淡入淡出
+    // （`App::track_modules`），消失途中用最后绘制的分支名。排在文档信息右侧：光标位置、选区和字数
+    // 改变宽度时不移动分支名。
+    let live = app
+        .git
+        .status
+        .as_ref()
+        .and_then(branch_label)
+        .map(|mut label| {
+            if let Some(running) = &app.git.branch.running {
+                label.push_str(" · ");
+                label.push_str(&t!(
+                    "workspace-status-branch-running",
+                    task = running.as_str()
+                ));
+            } else if let Some(operation) = app.git.status.as_ref().and_then(|s| s.operation) {
+                label.push_str(" · ");
+                let operation = operation.label();
+                label.push_str(&t!(
+                    "workspace-status-branch-operation",
+                    operation = operation
+                ));
+            }
+            label
+        });
+    let share = app.motion.module_fx.branch.share(live.is_some());
+    let opacity = app.motion.module_fx.branch.opacity(live.is_some());
+    if live.is_some() {
+        app.motion.module_fx.branch_label.clone_from(&live);
+    }
+    if let Some(label) = live.or_else(|| app.motion.module_fx.branch_label.clone())
+        && share > 0.0
+    {
+        let start = right;
+        let mut items = Vec::new();
+        if app.git.status.is_some() && app.git_has_locations() {
+            let (name, worktree) = app.git_location_label();
+            let name = worktree.map_or(name.clone(), |worktree| format!("{name} › {worktree}"));
+            items.push((StatusKey::Worktree, name, Some(StatusItem::Worktree)));
+        }
+        items.push((StatusKey::Branch, label, Some(StatusItem::Branch)));
+        draw_group(
+            frame,
+            app,
+            &mut motion,
+            animate,
+            &[StatusKey::Worktree, StatusKey::Branch],
+            items,
+            opacity,
+            bar,
+            &mut right,
+            &mut status_hits,
+        );
+        right = start - (start - right) * share;
+    }
 
     // 图片、SVG 预览：依次显示图片大小（像素）、文件大小、格式，以及 SVG 中未能绘制的特性。
     // 切换源代码与预览的按钮在标签栏右端（`Layout::preview`）。
@@ -727,62 +792,6 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
 
-    // Git 模块开着、目录在仓库里时，右侧一组的最左边是工作树（有多个位置时）和分支名，分支名有上游
-    // 时跟着领先落后的提交数，有分支操作在跑时跟着在做什么。点击弹出系统菜单。开关模块、换仓库时淡
-    // 入淡出（`App::track_modules`），消失途中用最后绘制的分支名；左边的路径能占的宽度跟着慢慢变。
-    let live = app
-        .git
-        .status
-        .as_ref()
-        .and_then(branch_label)
-        .map(|mut label| {
-            if let Some(running) = &app.git.branch.running {
-                label.push_str(" · ");
-                label.push_str(&t!(
-                    "workspace-status-branch-running",
-                    task = running.as_str()
-                ));
-            } else if let Some(operation) = app.git.status.as_ref().and_then(|s| s.operation) {
-                label.push_str(" · ");
-                let operation = operation.label();
-                label.push_str(&t!(
-                    "workspace-status-branch-operation",
-                    operation = operation
-                ));
-            }
-            label
-        });
-    let share = app.motion.module_fx.branch.share(live.is_some());
-    let opacity = app.motion.module_fx.branch.opacity(live.is_some());
-    if live.is_some() {
-        app.motion.module_fx.branch_label.clone_from(&live);
-    }
-    if let Some(label) = live.or_else(|| app.motion.module_fx.branch_label.clone())
-        && share > 0.0
-    {
-        let start = right;
-        let mut items = Vec::new();
-        if app.git.status.is_some() && app.git_has_locations() {
-            let (name, worktree) = app.git_location_label();
-            let name = worktree.map_or(name.clone(), |worktree| format!("{name} › {worktree}"));
-            items.push((StatusKey::Worktree, name, Some(StatusItem::Worktree)));
-        }
-        items.push((StatusKey::Branch, label, Some(StatusItem::Branch)));
-        draw_group(
-            frame,
-            app,
-            &mut motion,
-            animate,
-            &[StatusKey::Worktree, StatusKey::Branch],
-            items,
-            opacity,
-            bar,
-            &mut right,
-            &mut status_hits,
-        );
-        right = start - (start - right) * share;
-    }
-
     let left = Rect::new(bar.x, bar.y, (right - 16.0 - bar.x).max(0.0), bar.h);
     let mut x = bar.x + 14.0;
     let mut hits = Vec::new();
@@ -894,6 +903,11 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
     // 顶栏的窗口按钮画在状态栏之前，设置按钮的命中已经写进 `hits.status`；这里只追加状态栏
     // 自己的项，不能覆盖。每帧开头的 `hits.clear()` 保证不会累积上一帧的数据。
     app.hits.status.extend(status_hits);
+    // 状态栏的插件按钮在绘制时才排好，排布变化时插件设置页「按钮与命令」一组随之更新。
+    if app.hits.plugin_status != plugin_hits {
+        app.hits.plugin_status = plugin_hits;
+        app.refresh_plugin_shown();
+    }
 }
 
 /// 在状态栏所在的一行绘制 Vim 模式的命令行或查找：开头是 `:`、`/` 或 `?`，其后是输入框。
@@ -970,32 +984,29 @@ fn icon_slot(bar: Rect, right: &mut f32, ink: f32, share: f32) -> (Rect, (f32, f
     (pill, (cx, bar.y + bar.h / 2.0))
 }
 
-/// 绘制错过提示的提醒：有未经查看即收起的警告或出错时排在终端、Git 面板和远程按钮的左边，
-/// 图标为其中最严重的种类；出现、消失的方式与终端开关相同。`right` 是左边剩下的右沿，画完后左移。
-fn draw_missed_notices(
+/// 绘制最近的提示的按钮：始终排在终端、Git 面板和远程按钮的左边，点击打开本窗口的提示历史。
+/// 有未经查看即收起的警告或出错时图标换成其中最严重的种类，其余时候是淡色的铃铛。`right` 是
+/// 左边剩下的右沿，画完后左移。
+fn draw_notices_button(
     app: &App,
     frame: &mut Frame<'_>,
     bar: Rect,
     right: &mut f32,
     hits: &mut Vec<(Rect, StatusItem)>,
 ) {
-    let missed = app.notices.missed();
-    let share = app.motion.module_fx.notices.share(missed.is_some());
-    if share <= 0.0 {
-        return;
-    }
-    let opacity = app.motion.module_fx.notices.opacity(missed.is_some());
+    let p = &*app.palette;
     let item = StatusItem::Notices;
-    let (pill, center) = icon_slot(bar, right, MARK_INK, share);
-    let hovered = missed.is_some() && app.pointer.hover == Hover::Status(item);
-    frame.with_opacity(opacity, |frame| {
-        draw_button(frame, &app.palette, pill, bar, hovered, false);
-        let kind = missed.unwrap_or(crate::app::NoticeKind::Warning);
-        super::overlays::draw_kind_icon(app, frame, kind, center, bar);
-    });
-    if missed.is_some() {
-        hits.push((pill, item));
+    let (pill, center) = icon_slot(bar, right, MARK_INK, 1.0);
+    let hovered = app.pointer.hover == Hover::Status(item);
+    draw_button(frame, p, pill, bar, hovered, false);
+    match app.notices.missed() {
+        Some(kind) => super::overlays::draw_kind_icon(app, frame, kind, center, bar),
+        None => {
+            let ink = if hovered { p.text } else { p.text_muted };
+            icons::bell(frame, center, ink, bar);
+        }
     }
+    hits.push((pill, item));
 }
 
 /// 绘制状态栏上另一侧终端面板的开关：该面板中有终端时位于终端面板的开关左边，图标是该面板所在

@@ -1,14 +1,20 @@
 //! 语言的元数据：文件类型识别、注释符与编辑行为，以及全部语言的列表。
 //!
-//! 每种语言的数据由 `languages/` 中的定义生成（`generated.rs`），词法规则在编译后的规则数据中；
-//! 本模块只提供查找与识别。
+//! 各语言的元数据由 `languages/` 中的定义生成到 `generated.rs` 与 `generated/`。
+//! 本模块提供查找与识别。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{PoisonError, RwLock};
 
+use crate::LanguageRegistry;
+
 mod generated;
+mod plugins;
+pub use plugins::LanguageDefinition;
 
 /// 一种语言的元数据，全部是静态数据。
+///
+/// 内置语言和插件语言均复用静态实例。相等性由实例地址确定。
 #[derive(Debug)]
 pub struct Language {
     /// 语言的唯一标识，小写，用于按 id 查找（例如 `rust`、`cpp`）。
@@ -28,8 +34,10 @@ pub struct Language {
     ///
     /// 解释器名去掉路径和末尾的版本号（`/usr/bin/python3.12` 为 `python`），`env` 取其后的参数。
     pub interpreters: &'static [&'static str],
-    /// 编译后规则中的下标；纯文本为 `None`。
-    pub compiled: Option<u8>,
+    /// 按需返回用于连续分析的 limn 规则。
+    pub(crate) limn: Option<fn() -> &'static limn::Grammar>,
+    /// 将普通范围中符合命名习惯的标识符着色为类型。
+    pub(crate) capitalized_types: bool,
     /// 名字是否不区分大小写（SQL 为真），用于查找用法。
     pub ignore_case: bool,
     /// 行注释符；语言没有行注释时为空。第一个用于切换注释。
@@ -73,9 +81,17 @@ pub struct Language {
     pub tag_indent: bool,
     /// 一级缩进的文字。
     pub indent_unit: &'static str,
-    /// 是否有只用于文件第一行的规则（见 [`Language::start_state`]）。
+    /// 是否有只用于文件第一行的规则。
     pub first_line: bool,
 }
+
+impl PartialEq for Language {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for Language {}
 
 /// 彼此之间可以引用名字的语言：同一组中，一种语言定义的名字可能在另一种语言的文件中使用。
 ///
@@ -92,12 +108,26 @@ const RELATED: &[&[&str]] = &[
         "astro",
         "liquid",
         "nunjucks",
+        "jinja",
+        "handlebars",
         "wxml",
         "wxs",
     ],
     &[
-        "css", "scss", "sass", "less", "html", "vue", "svelte", "astro", "liquid", "nunjucks",
-        "wxml", "wxss",
+        "css",
+        "scss",
+        "sass",
+        "less",
+        "html",
+        "vue",
+        "svelte",
+        "astro",
+        "liquid",
+        "nunjucks",
+        "jinja",
+        "handlebars",
+        "wxml",
+        "wxss",
     ],
     &["java", "kotlin", "scala", "groovy"],
     &["shell", "dockerfile", "makefile"],
@@ -106,6 +136,11 @@ const RELATED: &[&[&str]] = &[
 ];
 
 impl Language {
+    /// 语言是否具有可用的着色规则。
+    pub fn has_highlighting(&self) -> bool {
+        self.limn.is_some() || crate::runtime::has_builtin_rules(self.id)
+    }
+
     /// 返回一个会被识别为这种语言的文件名：`stem` 加上第一个扩展名；没有扩展名的语言用第一个
     /// 按完整文件名识别的名字（如 `Makefile`），两者都没有时为 `None`。
     pub fn file_name(&self, stem: &str) -> Option<String> {
@@ -196,18 +231,6 @@ impl Language {
             other => other,
         })
     }
-
-    /// 返回从文件第一行开始高亮时的行首状态。
-    ///
-    /// 有只用于第一行的规则时（Astro 的首行 `---` 开始 frontmatter）从
-    /// [`crate::LineState::Start`] 开始，其余语言与 [`crate::LineState::Normal`] 相同。
-    pub fn start_state(&self) -> crate::LineState {
-        if self.first_line {
-            crate::LineState::Start
-        } else {
-            crate::LineState::Normal
-        }
-    }
 }
 
 /// 纯文本的元数据，也是各语言没有写出的字段的默认值。
@@ -218,7 +241,8 @@ const DEFAULT: Language = Language {
     file_names: &[],
     name_prefixes: &[],
     interpreters: &[],
-    compiled: None,
+    limn: None,
+    capitalized_types: false,
     ignore_case: false,
     line_comments: &[],
     block_comments: &[],
@@ -278,18 +302,19 @@ const FENCE_ALIASES: &[(&str, &str)] = &[
     ("terraform", "hcl"),
     ("console", "shell"),
     ("octave", "matlab"),
+    ("racket", "scheme"),
+    ("delphi", "pascal"),
+    ("lean4", "lean"),
+    ("vbnet", "vb"),
+    ("apacheconf", "apache"),
 ];
 
-/// 返回 Markdown 代码块信息字符串（```` ```rust ````、```` ```js {1,3} ````）指明的语言在
-/// [`languages`] 中的下标；认不出时返回 `None`。
+/// 返回 Markdown 代码块信息字符串指明的语言。认不出时返回 `None`。
 ///
-/// 取信息字符串的第一个单词，依次按语言 id 或名字、[`FENCE_ALIASES`] 中的常用写法、扩展名查找。
-pub(crate) fn fence_language(info: &str) -> Option<u8> {
-    let word = info
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '{' | '}'))
-        .find(|w| !w.is_empty())?
-        .trim_start_matches('.');
-    let language = find(word)
+/// 取信息字符串的第一个单词，依次按语言 id 或名字、常用别名、扩展名查找。
+pub fn fence(info: &str) -> Option<&'static Language> {
+    let word = &info[winc_core::text::fence::language_in_info(info)?];
+    find(word)
         .or_else(|| {
             FENCE_ALIASES
                 .iter()
@@ -299,23 +324,7 @@ pub(crate) fn fence_language(info: &str) -> Option<u8> {
         .or_else(|| {
             let language = detect(&format!("x.{word}"));
             (!std::ptr::eq(language, &PLAIN)).then_some(language)
-        })?;
-    let index = languages()
-        .iter()
-        .position(|l| std::ptr::eq(*l, language))?;
-    u8::try_from(index).ok()
-}
-
-/// 返回 Markdown 代码块信息字符串 `info` 指明的语言；认不出时返回 `None`。
-///
-/// 取信息字符串的第一个单词，依次按语言 id 或名字、常用写法（如 `golang`、`pwsh`）、扩展名查找。
-pub fn fence(info: &str) -> Option<&'static Language> {
-    language_at(fence_language(info)?)
-}
-
-/// 返回 [`languages`] 中下标为 `index` 的语言；超出范围时返回 `None`。
-pub(crate) fn language_at(index: u8) -> Option<&'static Language> {
-    languages().get(usize::from(index)).copied()
+        })
 }
 
 /// 用户为内置规则认不出的扩展名指定的语言：扩展名（小写）→ 语言。
@@ -333,6 +342,123 @@ pub fn set_extension_languages<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a
     *EXTENSION_LANGUAGES
         .write()
         .unwrap_or_else(PoisonError::into_inner) = table;
+}
+
+/// 窗口中额外识别的文件类型，按扩展名或完整文件名查询。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileAssociations {
+    extensions: BTreeMap<String, &'static Language>,
+    names: BTreeMap<String, &'static Language>,
+    languages: Vec<&'static Language>,
+    runtime: Option<RuntimeLanguages>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuntimeLanguages {
+    registry: LanguageRegistry,
+    ids: BTreeSet<&'static str>,
+}
+
+impl FileAssociations {
+    /// 记录该窗口提供词法规则的插件语言。
+    pub fn set_runtime(
+        &mut self,
+        registry: LanguageRegistry,
+        ids: impl Iterator<Item = &'static str>,
+    ) {
+        self.runtime = Some(RuntimeLanguages {
+            registry,
+            ids: ids.collect(),
+        });
+    }
+
+    /// 返回为该语言提供词法规则的窗口注册表。
+    pub fn registry(&self, language: &Language) -> Option<&LanguageRegistry> {
+        self.runtime
+            .as_ref()
+            .filter(|runtime| runtime.ids.contains(language.id))
+            .map(|runtime| &runtime.registry)
+    }
+
+    /// 窗口可使用的语言。没有注册语言时直接使用内置列表。
+    pub fn languages(&self) -> &[&'static Language] {
+        if self.languages.is_empty() {
+            languages()
+        } else {
+            &self.languages
+        }
+    }
+
+    /// 在内置语言和当前窗口的插件语言中按标识查找。
+    pub fn by_id(&self, id: &str) -> Option<&'static Language> {
+        if id == PLAIN.id {
+            Some(&PLAIN)
+        } else {
+            self.languages()
+                .iter()
+                .find(|language| language.id == id)
+                .copied()
+        }
+    }
+
+    /// 在内置语言和当前窗口的插件语言中按标识或名称查找。
+    pub fn find(&self, name: &str) -> Option<&'static Language> {
+        self.languages()
+            .iter()
+            .find(|l| l.id.eq_ignore_ascii_case(name) || l.name.eq_ignore_ascii_case(name))
+            .copied()
+    }
+
+    /// 注册一种插件语言。
+    pub fn register(&mut self, language: &'static Language) {
+        if self.languages.is_empty() {
+            self.languages.extend_from_slice(languages());
+        }
+        self.languages.push(language);
+    }
+
+    /// 是否没有额外的语言或文件类型。
+    pub fn is_empty(&self) -> bool {
+        self.extensions.is_empty() && self.names.is_empty() && self.languages.is_empty()
+    }
+
+    /// 登记一种文件类型。已有对应语言时保留原值并返回否。
+    pub fn insert(&mut self, name: &str, exact: bool, language: &'static Language) -> bool {
+        use std::collections::btree_map::Entry;
+
+        let (table, name) = if exact {
+            (&mut self.names, name.to_owned())
+        } else {
+            (&mut self.extensions, name.to_ascii_lowercase())
+        };
+        if let Entry::Vacant(entry) = table.entry(name) {
+            entry.insert(language);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 依次按用户扩展名、额外文件类型和内置规则识别语言。
+    pub fn detect(&self, file_name: &str, first_line: &str) -> &'static Language {
+        let ext = extension(file_name);
+        let user = ext.as_ref().and_then(|ext| {
+            EXTENSION_LANGUAGES
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(ext)
+                .copied()
+        });
+        user.or_else(|| self.names.get(file_name).copied())
+            .or_else(|| {
+                ext.as_ref()
+                    .and_then(|ext| self.extensions.get(ext))
+                    .copied()
+            })
+            .or_else(|| builtin(file_name))
+            .or_else(|| shebang(first_line))
+            .unwrap_or(&PLAIN)
+    }
 }
 
 /// 返回可以由用户指定语言的扩展名（小写）：内置规则认不出文件名 `file_name`，且它有扩展名。

@@ -1,5 +1,6 @@
 ## Text shared across areas: common buttons and options.
 
+common-button-mnemonic = { $title } ({ $key })
 common-cancel = Cancel
 common-dont-ask = Don’t ask again
 common-open = Open
@@ -93,4 +94,5 @@ net-certificate = Couldn’t verify the server’s certificate
 net-timeout = The connection timed out
 net-network = Couldn’t reach the server
 net-server = The server returned an error
+net-rate-limited = Too many requests. Try again later
 net-invalid = The response wasn’t valid

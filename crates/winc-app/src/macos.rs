@@ -27,14 +27,15 @@ mod window_menu;
 
 pub use app_menu::{
     add_install_command_menu, add_release_notes_menu, add_settings_menu, intercept_quit,
-    on_menu_command, on_open_files, on_reopen, suspend_menu_shortcuts,
+    keep_key_equivalents, on_menu_command, on_open_files, on_reopen, release_chord_keys,
+    suspend_menu_shortcuts,
 };
 pub use command_menus::{
     CommandItem, CommandMenu, CommandMenuKind, on_command_menus, set_command_menus,
 };
 pub use dialogs::{
     AlertButton, MOD_COMMAND, MenuIcon, MenuItem, MenuPlace, Panel, alert, key_equivalent,
-    popup_menu, show_panel,
+    option_pressed, popup_menu, show_panel,
 };
 pub use display_link::DisplayLink;
 #[cfg_attr(test, allow(unused_imports))]

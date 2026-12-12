@@ -174,6 +174,15 @@ impl Opened {
         loaded.text.rope()
     }
 
+    /// 返回文件能否作为文本或内置预览打开。
+    pub fn can_open_in_editor(&self) -> bool {
+        match &self.content {
+            OpenedContent::Text(Ok(loaded)) => loaded.encoding != Encoding::Binary,
+            OpenedContent::Text(Err(_)) => false,
+            _ => true,
+        }
+    }
+
     /// 文件是否已不存在（其他读取错误不算）。
     pub(crate) fn missing(&self) -> bool {
         matches!(
@@ -316,6 +325,7 @@ impl Document {
                 self.language_chosen,
                 self.editorconfig,
             ) = before;
+            self.lookup_defaults();
             self.revision += 1;
             self.columns = None;
         } else {
@@ -830,7 +840,10 @@ impl Document {
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
             self.set_language(name);
         }
-        self.path = Some(path);
+        if self.path.as_ref() != Some(&path) {
+            self.clear_plugin_diagnostics();
+            self.path = Some(path);
+        }
     }
 
     /// 打开文件：图片作为预览打开，其余文件作为文本打开。
@@ -881,8 +894,7 @@ impl Document {
                 OpenedContent::Docx(mtime())
             } else if !as_text && winc_preview::epub::is_epub(path) {
                 OpenedContent::Epub(mtime())
-            } else if !as_text && winc_preview::pdf::supported() && winc_preview::pdf::is_pdf(path)
-            {
+            } else if !as_text && winc_preview::pdf::is_pdf(path) {
                 OpenedContent::Pdf(mtime())
             } else {
                 let loaded = load_chosen(path, encoding, as_text, Encoding::Utf8, progress);
@@ -955,18 +967,26 @@ impl Document {
             let kind = PreviewKind::of(self.highlighter.language());
             self.readonly |= kind != Some(PreviewKind::Markdown);
         }
-        self.text = loaded.text;
-        self.reset_lsp_text();
-        self.whole.forget();
-        self.clear_folds();
+        self.replace_text(loaded.text, loaded.line_ending);
         self.encoding = loaded.encoding;
         self.escape_origin = loaded.origin;
-        self.line_ending = loaded.line_ending;
         self.disk_mtime = loaded.mtime;
         self.disk_len = loaded.len;
         self.conflict = false;
+    }
+
+    /// 把文本整体换成 `text`，换行风格记为 `line_ending`，并重置依赖原文位置的状态。
+    ///
+    /// 不改动撤销记录、选区、编码和磁盘信息，由调用方处理。
+    pub(super) fn replace_text(&mut self, text: Content, line_ending: LineEnding) {
+        self.text = text;
+        self.reset_run_text();
+        self.reset_lsp_text();
+        self.whole.forget();
+        self.clear_folds();
+        self.line_ending = line_ending;
         self.detected_indent = indent::detect(&self.text);
-        // 尚不含换行符的文件（例如新建的空文件）使用 `.editorconfig` 指定的换行风格。
+        // 尚不含换行符的文本（例如新建的空文件）使用 `.editorconfig` 指定的换行风格。
         if let Some(eol) = self.editorconfig.end_of_line
             && self.text.line_count() <= 1
         {

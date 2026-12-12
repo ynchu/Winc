@@ -294,7 +294,8 @@ fn word_deletion_stops_at_cjk_latin_and_punctuation_boundaries() {
     let (out, _, _) = run(text, Selection::point(3), |t, s| {
         backspace(t, s, true, &OPTIONS)
     });
-    assert_eq!(out, "说明使用VSCode编辑  文本");
+    // 光标左侧是单个标点且其左侧紧邻词时，连同该词一起删除。
+    assert_eq!(out, "使用VSCode编辑  文本");
 }
 
 #[test]
@@ -373,7 +374,7 @@ fn languages_without_line_comments_toggle_a_block_comment() {
         toggle("  /* a {\n    b: 1; */  \n\n", Selection::new(0, 23)),
         "  a {\n    b: 1;  \n\n"
     );
-    // 没有空格的注释同样能去掉；只有空行时不做任何事。
+    // 没有空格的注释同样能去掉。只有一行空行时在行末插入一对注释符，光标落在中间。
     let html = EditOptions {
         block_comment: Some(("<!--", "-->")),
         ..css
@@ -382,8 +383,10 @@ fn languages_without_line_comments_toggle_a_block_comment() {
         toggle_comment(t, s, &html)
     });
     assert_eq!(out, "x");
-    let blank = Rope::from_str("   \n");
-    assert!(toggle_comment(&blank, Selection::point(0), &css).is_none());
+    let (out, sel, _) = run("   \n", Selection::point(0), |t, s| {
+        toggle_comment(t, s, &css)
+    });
+    assert_eq!((out.as_str(), sel), ("   /*  */\n", Selection::point(6)));
     let none = EditOptions {
         block_comment: None,
         ..css
@@ -1043,4 +1046,93 @@ fn kept_provisional_edits_become_ordinary_undo_units() {
     assert_eq!(rope.to_string(), "bar\n");
     history.undo(&mut rope).unwrap();
     assert_eq!(rope.to_string(), "foo\n");
+}
+
+/// 切换选区块注释；每个用例为（原文，选区两端，结果）。
+#[test]
+fn block_comment_wraps_and_unwraps_the_selection() {
+    for (text, from, to, expected) in [
+        ("a bc d", 2, 4, "a /* bc */ d"),
+        ("a /* bc */ d", 5, 7, "a bc d"),
+        ("ab", 1, 1, "a/*  */b"),
+        ("x\ny", 0, 3, "/* x\ny */"),
+        // 两端分属两段注释时不拆开已有的注释。
+        ("/* a */ b /* c */", 3, 14, "/* /* a */ b /* c */ */"),
+    ] {
+        let (out, _, _) = run(text, Selection::new(from, to), |t, s| {
+            toggle_selection_block_comment(t, s, Some(("/*", "*/")))
+        });
+        assert_eq!(out, expected, "{text:?} {from}..{to}");
+    }
+}
+
+#[test]
+fn consecutive_deletes_undo_as_one_unit() {
+    let mut rope = Rope::from_str("abcdefghij\nxyz");
+    let mut history = History::default();
+    let mut sel = Selection::point(10);
+    let run = |history: &mut History, rope: &mut Rope, sel: &mut Selection, forward: bool| {
+        let t = if forward {
+            delete_forward(&*rope, *sel, false)
+        } else {
+            backspace(&*rope, *sel, false, &OPTIONS)
+        };
+        let t = t.unwrap();
+        t.apply(rope);
+        *sel = t.after;
+        history.push(t);
+    };
+
+    // 退格连续删掉 `defghij` 为一个撤销单元，一次撤销放回整段。
+    for _ in 0..7 {
+        run(&mut history, &mut rope, &mut sel, false);
+    }
+    assert_eq!(rope.to_string(), "abc\nxyz");
+    assert_eq!(history.undo.len(), 1);
+    history.undo(&mut rope).unwrap();
+    assert_eq!(rope.to_string(), "abcdefghij\nxyz");
+
+    // 退格删掉换行符另起一个撤销单元，不与前后的删除合并。
+    let mut history = History::default();
+    sel = Selection::point(11);
+    for _ in 0..4 {
+        run(&mut history, &mut rope, &mut sel, false);
+    }
+    assert_eq!(rope.to_string(), "abcdefgxyz");
+    assert_eq!(history.undo.len(), 2);
+    let restored = history.undo(&mut rope).unwrap();
+    history.undo(&mut rope).unwrap();
+    assert_eq!(rope.to_string(), "abcdefghij\nxyz");
+    assert_eq!(restored.selection, Selection::point(10));
+
+    // 向后删除同样合并；中间键入则另起一个撤销单元。
+    let mut history = History::default();
+    sel = Selection::point(3);
+    for _ in 0..3 {
+        run(&mut history, &mut rope, &mut sel, true);
+    }
+    assert_eq!(rope.to_string(), "abcghij\nxyz");
+    replaced(&mut history, &mut rope, 3, 0, "-", EditKind::Typing);
+    sel = Selection::point(4);
+    run(&mut history, &mut rope, &mut sel, true);
+    assert_eq!(history.undo.len(), 3);
+    history.undo(&mut rope).unwrap();
+    history.undo(&mut rope).unwrap();
+    history.undo(&mut rope).unwrap();
+    assert_eq!(rope.to_string(), "abcdefghij\nxyz");
+}
+
+/// 分组期间不相邻的删除也都记在同一个撤销单元里，一次撤销全部放回。
+#[test]
+fn separate_deletes_in_a_group_are_undone_together() {
+    let mut rope = Rope::from_str("one two three");
+    let mut history = History::default();
+    history.begin_group();
+    replaced(&mut history, &mut rope, 4, 4, "", EditKind::Deleting);
+    replaced(&mut history, &mut rope, 0, 3, "", EditKind::Deleting);
+    history.end_group();
+    assert_eq!(rope.to_string(), " three");
+    assert_eq!(history.undo.len(), 1);
+    history.undo(&mut rope).unwrap();
+    assert_eq!(rope.to_string(), "one two three");
 }

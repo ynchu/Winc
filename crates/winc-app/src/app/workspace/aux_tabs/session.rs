@@ -69,9 +69,9 @@ impl App {
     }
 
     /// 窗口建好时按现场恢复辅助栏，在恢复终端之后：启动时恢复的目录在窗口创建之前打开。没有记录
-    /// 时只收起空的面板；测量启动时间时不恢复。
+    /// 时只收起空的面板；测量启动时间时不恢复，后台还在读取目录的标签时随标签一起恢复。
     pub(in crate::app) fn restore_aux_for_window(&mut self) {
-        if self.frame.bench.silent() {
+        if self.frame.bench.silent() || self.restoring_tabs() {
             return;
         }
         match self.current_session().and_then(|s| s.aux.clone()) {
@@ -134,7 +134,7 @@ impl App {
         // 现场里记成开着的空面板不打开；上一个目录的辅助标签关掉后空了的面板收起。
         self.collapse_empty_docks(false);
         if self.focus_in_docked_search() && !self.docked_search_shown() {
-            self.focus = Focus::Editor;
+            self.set_focus(Focus::Editor);
         }
         self.relayout();
         self.request_redraw();

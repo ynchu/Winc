@@ -57,6 +57,7 @@ impl App {
             editor,
             terminal: terminal::TerminalPanel::default(),
             run: terminal::run::RunConfigs::default(),
+            remote_projects: Default::default(),
             store: crate::app::settings::Store {
                 saved_config: config.clone(),
                 config_path: None,
@@ -65,6 +66,9 @@ impl App {
                 config_rev: 0,
             },
             config,
+            plugins: None,
+            plugin_command_runs: Default::default(),
+            plugin_secrets: Default::default(),
             theme_choice,
             state: State::default(),
             lsp: Default::default(),
@@ -90,6 +94,8 @@ impl App {
                 expand_tab: None,
                 close_pressed: None,
                 control_pressed: None,
+                deferred_press: None,
+                settings_plugin_pressed: None,
                 cursor_icon: CursorIcon::Default,
                 drag_scrolled_at: None,
                 text_drag_doc: None,
@@ -109,7 +115,6 @@ impl App {
                 sticky_cache: None,
                 wraps: Arc::default(),
                 compares: Default::default(),
-                line_tokens: Default::default(),
                 minimap: Default::default(),
                 max_scroll_x: None,
                 line_widths: ((winc_editor::DocumentId(0), 0, 0, 0), Default::default()),
@@ -175,6 +180,8 @@ impl App {
             overlays: crate::app::input::Overlays {
                 form_dialog: None,
                 parked_dialog: None,
+                plugin_input: None,
+                parked_plugin_input: None,
                 alert: None,
                 picker: Default::default(),
                 context_menu: None,
@@ -185,6 +192,7 @@ impl App {
             preview_tab: None,
             startup_file: None,
             clipboard: Default::default(),
+            snippet: None,
             vim: None,
             bars: crate::app::editor::InputBars {
                 search: Search::default(),
@@ -263,6 +271,7 @@ impl App {
             opening: crate::app::lifecycle::Opening {
                 cascade: None,
                 fullscreen: false,
+                terminal: false,
                 #[cfg(all(unix, not(target_os = "macos")))]
                 activation: None,
                 #[cfg(all(unix, not(target_os = "macos")))]

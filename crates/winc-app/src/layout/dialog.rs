@@ -26,8 +26,8 @@ pub const REBASE_PILL_W: f32 = 84.0;
 const REBASE_ROWS: usize = 10;
 /// 交互式变基信息框的高度（逻辑像素）：容纳约四行文字。
 const REBASE_MESSAGE_H: f32 = 84.0;
-/// 编辑提交说明的信息框高度（逻辑像素）：容纳约六行文字。
-const REWORD_MESSAGE_H: f32 = 124.0;
+/// 编辑提交说明的信息框高度（逻辑像素）：容纳约十行文字，常见的提交说明无需滚动。
+const REWORD_MESSAGE_H: f32 = 212.0;
 /// 交互式变基上移、下移按钮的边长（逻辑像素）。
 const REBASE_MOVE: f32 = 28.0;
 
@@ -443,6 +443,13 @@ impl DialogLayout {
             rect.h - 4.0,
         );
         layout.location = Some((rect, change));
+        layout
+    }
+
+    /// 计算从 Git 安装插件对话框的几何：只保留地址一行，样式与克隆仓库对话框一致。
+    pub fn plugin_git_form(window: Rect, confirm_w: f32) -> Self {
+        let mut layout = Self::question(window, 0, 0, 1, false);
+        layout.widen_confirm(confirm_w);
         layout
     }
 

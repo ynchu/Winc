@@ -225,7 +225,7 @@ impl App {
         let aux_focus = self.focus_in_docked_search()
             || (self.focus == Focus::Outline && self.outline_docked());
         if !open && self.shown_aux_tab_in(dock).is_some() && aux_focus {
-            self.focus = Focus::Editor;
+            self.set_focus(Focus::Editor);
         }
         self.terminal.dock_mut(dock).open = open;
         if open {
@@ -233,7 +233,7 @@ impl App {
             let t = &mut self.terminal;
             if t.dock_visible(dock) {
                 if selected && let Some(tab) = t.tab_mut() {
-                    tab.unseen = None;
+                    tab.mark_seen();
                 }
                 for (at, group) in t.groups.iter_mut().enumerate() {
                     if at != t.group_at
@@ -241,7 +241,7 @@ impl App {
                         && group.editor.is_none()
                         && let Some(tab) = group.tabs.get_mut(group.active)
                     {
-                        tab.unseen = None;
+                        tab.mark_seen();
                     }
                 }
             }
@@ -252,7 +252,7 @@ impl App {
             self.finish_terminal_rename(true);
             if self.focus.in_terminal() {
                 self.blur_terminal_tab();
-                self.focus = Focus::Editor;
+                self.set_focus(Focus::Editor);
             }
         }
         self.terminal.dock_mut(dock).motion =
@@ -348,8 +348,16 @@ impl App {
         if let Some(at) = self.terminal.last_dock_group(dock) {
             self.focus_terminal_group(at);
         }
-        self.focus = Focus::Terminal;
+        self.set_focus(Focus::Terminal);
         self.terminal_activated();
+    }
+
+    /// 把焦点放回打开着的终端面板，优先默认位置的一个；都没打开时不动。
+    pub(in crate::app) fn focus_shown_terminal(&mut self) {
+        let mut docks = [Dock::Primary, Dock::Other].into_iter();
+        if let Some(dock) = docks.find(|&dock| self.terminal.dock(dock).open) {
+            self.focus_terminal_dock(dock);
+        }
     }
 
     /// 面板露出的比例（0 到 1）和动画中所在的一侧（在右边为真）。
@@ -406,8 +414,8 @@ impl App {
     /// 终端。
     pub(in crate::app) fn focus_maximized_dock(&mut self, dock: Dock) {
         match self.shown_aux_tab_in(dock) {
-            Some(crate::app::AuxTab::Result(_)) => self.focus = Focus::SearchDock,
-            Some(crate::app::AuxTab::Outline) => self.focus = Focus::Outline,
+            Some(crate::app::AuxTab::Result(_)) => self.set_focus(Focus::SearchDock),
+            Some(crate::app::AuxTab::Outline) => self.set_focus(Focus::Outline),
             None => self.focus_terminal_dock(dock),
         }
     }

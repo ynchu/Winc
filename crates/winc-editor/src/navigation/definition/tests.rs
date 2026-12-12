@@ -57,6 +57,44 @@ fn uses_are_not_definitions() {
 }
 
 #[test]
+fn keywords_that_only_mention_a_name_are_not_definitions() {
+    for line in [
+        "import type Branded from './brand';",
+        "import { brandString, type Branded } from './brand';",
+        "export { type Branded } from './brand';",
+        "export { type Branded as Other };",
+        "    type Branded,",
+        "    type Branded",
+        "using namespace Branded;",
+        "    friend class Branded;",
+        "template <class Branded>",
+        "template <typename A, class Branded>",
+        "x = sizeof(struct Branded);",
+        "import static Branded;",
+        "use function Branded;",
+        "DROP TYPE Branded;",
+        "fn name() -> &'static Branded {",
+        "let p: *const Branded = null();",
+        "    data Branded",
+    ] {
+        assert_eq!(finds("Branded", line), None, "{line}");
+    }
+    for line in [
+        "export type Branded = string;",
+        "type Branded struct {",
+        "export default class Branded {",
+        "    pub static Branded: u8 = 0;",
+        "data Branded = Branded Int",
+        "public Delete Branded() {",
+    ] {
+        assert!(finds("Branded", line).is_some(), "{line}");
+    }
+    let shell = Rope::from_str("type git\n");
+    let finder = Finder::new("git", false, false).unwrap();
+    assert_eq!(finder.in_text(&shell, winc_syntax::detect("a.sh")), []);
+}
+
+#[test]
 fn whole_text_is_searched_line_by_line() {
     let python = winc_syntax::detect("a.py");
     let text = Rope::from_str("x = run()\r\ndef run():\r\n    run = 2\r\nrun = 1\r\n");
@@ -86,7 +124,8 @@ fn same_language_and_folder_come_first() {
         Path::new("/p/lib/b.rs"),
         Path::new("/p/src/c.rs"),
     ];
-    paths.sort_by_key(|p| rank(p, winc_syntax::detect("a.rs"), dir));
+    let filter = crate::usages::Filter::new("run", winc_syntax::detect("a.rs")).unwrap();
+    paths.sort_by_key(|p| rank(p, &filter, dir));
     assert_eq!(
         paths,
         [

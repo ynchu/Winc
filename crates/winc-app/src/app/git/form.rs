@@ -13,7 +13,8 @@ use crate::app::git::PushPreview;
 use winc_editor::git::unique_dir;
 use winc_i18n::t;
 
-use super::branch::local_name;
+use super::branch::{local_name, split_upstream};
+pub(crate) use super::commit::PushSource;
 use super::commit::{PUSH_PREVIEW, PushIntent};
 use super::log::short;
 use super::question::QuestionView;
@@ -40,6 +41,10 @@ pub(crate) enum FormKind {
     Question(Prompt, Option<String>),
     /// 克隆仓库：地址、名称、位置。
     Clone(super::clone::CloneForm),
+    /// 从 Git 地址安装或更新插件。
+    PluginGit(crate::app::plugins::PluginGitForm),
+    /// 新建插件：标识、名称、位置，见 [`crate::app::plugins`]。
+    NewPlugin,
     /// 添加远程仓库，或修改 `editing` 的地址。
     Remote { editing: Option<String> },
     /// 在 Git 日志中转到一个提交：输入提交号、分支名或标签名。
@@ -52,10 +57,14 @@ pub(crate) enum FormKind {
     AddRepository,
     /// 为指定的最近目录或项目设置别名。
     RenameGroup(PathBuf),
+    /// 给标签对应的磁盘文件改名：输入新的文件名。
+    RenameFile(PathBuf),
     /// 交互式变基。
     Rebase(Box<RebaseForm>),
     /// 连接远端主机：主机、端口，见 [`crate::app::remote`]。
     Connect,
+    /// 把这台远端主机上的端口转发到本机：远端的端口、本机的端口。
+    ForwardPort(winc_backend::Target),
     /// 推送或拉取：远程、分支、会送出或带来的提交；推送可一并推送标签，拉取可选变基。
     Transfer(Box<TransferForm>),
 }
@@ -74,7 +83,7 @@ pub(crate) enum Direction {
 pub(crate) struct TransferForm {
     /// 推送还是拉取。
     pub direction: Direction,
-    /// 当前分支的名字。
+    /// 源分支的名字：当前分支（游离时为 `HEAD`），或推送的本地分支。
     pub branch: String,
     /// 默认的远程：上游所在的远程，发布时是选出的远程。
     pub remote: String,
@@ -88,8 +97,8 @@ pub(crate) struct TransferForm {
     pub read_for: (String, String),
     /// 提交列表占的行数：打开以来最多的一次，改目标时对话框不忽高忽低。
     pub rows: usize,
-    /// 推送到这个提交为止（完整的提交号）；`None` 时推送 `HEAD`。
-    pub upto: Option<String>,
+    /// 推送的源；拉取时是 [`PushSource::Head`]。
+    pub source: PushSource,
 }
 
 impl TransferForm {
@@ -110,14 +119,18 @@ impl FormKind {
             FormKind::Question(prompt, origin) => Some(QuestionView::of(prompt, origin.as_deref())),
             FormKind::Remote { editing } => Some(QuestionView::remote(editing.as_deref())),
             FormKind::Connect => Some(QuestionView::connect()),
+            FormKind::ForwardPort(target) => Some(QuestionView::forward_port(target.as_str())),
             FormKind::GoToRevision => Some(QuestionView::go_to_revision()),
             FormKind::CompareRevision { commit } => Some(QuestionView::compare_revision(commit)),
             FormKind::LogPath => Some(QuestionView::log_path()),
             FormKind::AddRepository => Some(QuestionView::add_repository()),
             FormKind::RenameGroup(_) => Some(QuestionView::rename_group()),
+            FormKind::RenameFile(_) => Some(QuestionView::rename_file()),
             FormKind::Worktree
             | FormKind::Branch { .. }
             | FormKind::Clone(_)
+            | FormKind::PluginGit(_)
+            | FormKind::NewPlugin
             | FormKind::Transfer(_)
             | FormKind::Rebase(_) => None,
         }
@@ -208,11 +221,15 @@ impl App {
         }
         let PushPreview {
             intent,
+            source,
             subjects,
             total,
             destination,
         } = preview;
-        let (branch, tracked) = self.current_tracking();
+        let (branch, tracked) = match &source {
+            PushSource::Branch(name) => self.tracking(Some(name)),
+            PushSource::Head | PushSource::Commit(_) => self.tracking(None),
+        };
         let (remote, target) = match (&intent, destination, tracked) {
             (_, Some(destination), _) => destination,
             (PushIntent::Publish(remote), None, _) => (remote.clone(), branch.clone()),
@@ -220,7 +237,8 @@ impl App {
             (_, None, None) => (String::new(), branch.clone()),
         };
         let commits = Some((subjects, total));
-        self.show_transfer_dialog(Direction::Push(intent), branch, (remote, target), commits);
+        let direction = Direction::Push(intent);
+        self.show_transfer_dialog(direction, source, branch, (remote, target), commits);
     }
 
     /// 打开拉取对话框：远程和分支先填上游，没有上游时是发布用的远程和同名分支；提交列表随后
@@ -229,7 +247,7 @@ impl App {
         if self.overlays.form_dialog.is_some() {
             return;
         }
-        let (branch, tracked) = self.current_tracking();
+        let (branch, tracked) = self.tracking(None);
         let fallback = || {
             let origin = self.git.remotes.iter().find(|r| *r == "origin");
             let remote = (self.git.publish_remote.clone())
@@ -237,7 +255,7 @@ impl App {
             (remote.unwrap_or_default(), branch.clone())
         };
         let target = tracked.unwrap_or_else(fallback);
-        self.show_transfer_dialog(Direction::Pull, branch, target, None);
+        self.show_transfer_dialog(Direction::Pull, PushSource::Head, branch, target, None);
         // 「变基」默认按设置的拉取方式勾选，跟随 Git 配置时按仓库的配置。
         let rebase = self.pulls_with_rebase();
         if let Some(dialog) = &mut self.overlays.form_dialog {
@@ -246,24 +264,26 @@ impl App {
         self.refresh_transfer_list();
     }
 
-    /// 返回当前分支的名字（游离时为 `HEAD`）和它的上游（远程、分支）。
-    fn current_tracking(&self) -> (String, Option<(String, String)>) {
-        let current = self.git.branches.iter().find(|b| b.current && !b.remote);
-        let branch = current.map_or("HEAD", |b| b.name.as_str()).to_owned();
-        let upstream = current.and_then(|b| b.upstream.clone()).unwrap_or_default();
-        // 上游写作「远程名/分支名」，远程名本身可以含 `/`，按已知的远程名匹配最长的一个。
-        let tracked = (self.git.remotes.iter())
-            .filter(|r| upstream.starts_with(&format!("{r}/")))
-            .max_by_key(|r| r.len())
-            .map(|r| (r.clone(), upstream[r.len() + 1..].to_owned()));
+    /// 返回本地分支 `name`（`None` 时是当前分支，游离时为 `HEAD`）的名字和它的上游（远程、
+    /// 分支）。
+    fn tracking(&self, name: Option<&str>) -> (String, Option<(String, String)>) {
+        let found = (self.git.branches.iter())
+            .find(|b| !b.remote && name.map_or(b.current, |name| b.name == name));
+        let branch = found.map_or(name.unwrap_or("HEAD"), |b| b.name.as_str());
+        let branch = branch.to_owned();
+        let tracked = found
+            .and_then(|b| b.upstream.as_deref())
+            .and_then(|u| split_upstream(u, &self.git.remotes))
+            .map(|(r, b)| (r.to_owned(), b.to_owned()));
         (branch, tracked)
     }
 
-    /// 显示推送或拉取对话框：默认的目标是 `(remote, target)`，`commits` 是已按它读到的提交
-    /// （标题、总数），`None` 时尚未读；键盘焦点在主按钮上，回车即执行。
+    /// 显示推送或拉取对话框：从 `source` 推送，默认的目标是 `(remote, target)`，`commits` 是
+    /// 已按它读到的提交（标题、总数），`None` 时尚未读；键盘焦点在主按钮上，回车即执行。
     fn show_transfer_dialog(
         &mut self,
         direction: Direction,
+        source: PushSource,
         branch: String,
         (remote, target): (String, String),
         commits: Option<(Vec<String>, usize)>,
@@ -285,7 +305,7 @@ impl App {
             total,
             read_for,
             rows: 0,
-            upto: None,
+            source,
         };
         let form = TransferForm {
             rows: form.lines(),
@@ -357,7 +377,7 @@ impl App {
             confirm_motion: None,
             back,
         });
-        self.focus = Focus::Dialog;
+        self.set_focus(Focus::Dialog);
         self.set_hover(Hover::None);
         self.request_redraw();
     }
@@ -374,6 +394,9 @@ impl App {
         if dialog.running.is_some() && matches!(dialog.kind, FormKind::Clone(_)) {
             self.cancel_clone();
         }
+        if dialog.running.is_some() && matches!(dialog.kind, FormKind::PluginGit(_)) {
+            self.cancel_plugin_git();
+        }
         if matches!(dialog.kind, FormKind::Question(..)) {
             self.decline_git_question();
         }
@@ -382,7 +405,7 @@ impl App {
         }
         self.ime.field_preedit.clear();
         if self.focus == Focus::Dialog {
-            self.focus = dialog.back;
+            self.set_focus(dialog.back);
         }
         self.update_cursor_icon();
         self.request_redraw();
@@ -412,8 +435,11 @@ impl App {
         let window = self.layout.window;
         let dialog = self.overlays.form_dialog.as_ref();
         match dialog.map(|d| &d.kind) {
-            Some(FormKind::Clone(_)) => {
+            Some(FormKind::Clone(_) | FormKind::NewPlugin) => {
                 DialogLayout::clone_form(window, dialog.map_or(0.0, confirm_shown))
+            }
+            Some(FormKind::PluginGit(_)) => {
+                DialogLayout::plugin_git_form(window, dialog.map_or(0.0, confirm_shown))
             }
             Some(FormKind::Connect) => {
                 DialogLayout::connect_form(window, dialog.map_or(0.0, confirm_shown))
@@ -436,7 +462,7 @@ impl App {
             // 拉取时 `Copy` 是「变基」。推送到某个提交为止总要确认，没有「不再询问」。
             Some(FormKind::Transfer(form)) => {
                 let options: &[DialogPart] = match form.direction {
-                    Direction::Push(_) if form.upto.is_none() => {
+                    Direction::Push(_) if !matches!(form.source, PushSource::Commit(_)) => {
                         &[DialogPart::Copy, DialogPart::NewWindow]
                     }
                     Direction::Push(_) | Direction::Pull => &[DialogPart::Copy],
@@ -467,10 +493,13 @@ impl App {
             FormKind::Branch { at } => self.branch_plan(dialog, at.as_deref()),
             FormKind::Rebase(form) => self.rebase_plan(form, dialog.name.text()),
             FormKind::Clone(form) => self.clone_plan(form),
+            FormKind::PluginGit(_) => self.plugin_git_plan(dialog),
+            FormKind::NewPlugin => self.new_plugin_plan(dialog),
             FormKind::Remote { editing } => {
                 self.remote_plan(editing.as_deref(), dialog.name.text(), dialog.second.text())
             }
             FormKind::Connect => self.connect_plan(dialog),
+            FormKind::ForwardPort(_) => self.forward_port_plan(dialog),
             FormKind::Transfer(form) => self.transfer_plan(dialog, form),
             FormKind::GoToRevision | FormKind::CompareRevision { .. } => {
                 let revision = dialog.name.text().trim();
@@ -495,6 +524,15 @@ impl App {
                 problem_in: None,
                 confirm: t!("workspace-group-rename-button"),
                 enabled: true,
+                base: String::new(),
+                base_enabled: false,
+                dir: None,
+            },
+            FormKind::RenameFile(_) => FormPlan {
+                problem: None,
+                problem_in: None,
+                confirm: t!("workspace-file-rename-button"),
+                enabled: !dialog.name.text().trim().is_empty(),
                 base: String::new(),
                 base_enabled: false,
                 dir: None,
@@ -547,7 +585,7 @@ impl App {
             && !name.is_empty()
             && !(self.git.branches.iter()).any(|b| b.remote && b.name == tracking);
         let read = form.read_for.0 == remote && form.read_for.1 == name;
-        let nothing = form.upto.is_some() && read && form.total == 0;
+        let nothing = matches!(form.source, PushSource::Commit(_)) && read && form.total == 0;
         let problem = match (invalid, missing) {
             (true, _) => Some(t!("git-push-form-branch-invalid").to_owned()),
             (false, true) => Some(t!("git-pull-form-branch-missing").to_owned()),
@@ -697,6 +735,18 @@ impl App {
             self.submit_connect();
             return;
         }
+        if matches!(dialog.kind, FormKind::PluginGit(_)) {
+            self.submit_plugin_git();
+            return;
+        }
+        if matches!(dialog.kind, FormKind::NewPlugin) {
+            self.submit_new_plugin();
+            return;
+        }
+        if matches!(dialog.kind, FormKind::ForwardPort(_)) {
+            self.submit_forward_port();
+            return;
+        }
         if matches!(dialog.kind, FormKind::GoToRevision) {
             let revision = dialog.name.text().trim().to_owned();
             self.close_form_dialog();
@@ -714,6 +764,11 @@ impl App {
             let (folder, name) = (folder.clone(), dialog.name.text().to_owned());
             self.close_form_dialog();
             self.rename_recent(folder, name);
+            return;
+        }
+        if let FormKind::RenameFile(path) = &dialog.kind {
+            let (path, name) = (path.clone(), dialog.name.text().to_owned());
+            self.submit_rename_file(path, name);
             return;
         }
         if matches!(dialog.kind, FormKind::AddRepository) {
@@ -754,9 +809,13 @@ impl App {
             }
             FormKind::Question(..)
             | FormKind::Connect
+            | FormKind::PluginGit(_)
+            | FormKind::NewPlugin
+            | FormKind::ForwardPort(_)
             | FormKind::GoToRevision
             | FormKind::CompareRevision { .. }
             | FormKind::RenameGroup(_)
+            | FormKind::RenameFile(_)
             | FormKind::LogPath
             | FormKind::AddRepository => {}
             FormKind::Clone(_) => self.submit_clone(),
@@ -767,7 +826,7 @@ impl App {
                     Direction::Push(intent) => {
                         let defaults = (form.remote, form.target);
                         let (tags, never) = (dialog.copy, dialog.new_window);
-                        let to = (form.upto, remote, target);
+                        let to = (form.source, remote, target);
                         self.submit_push(intent, defaults, to, tags, never);
                     }
                     Direction::Pull => self.submit_pull((remote, target), dialog.copy),
@@ -981,7 +1040,7 @@ impl App {
         }
         match self.dialog_part_at(x, y) {
             Some(part @ (DialogPart::Branch | DialogPart::Second | DialogPart::Third)) => {
-                self.focus = Focus::Dialog;
+                self.set_focus(Focus::Dialog);
                 if let Some(dialog) = &mut self.overlays.form_dialog {
                     dialog.focus = part;
                 }
@@ -1085,7 +1144,9 @@ impl App {
         form.read_for = wanted.clone();
         let default = wanted.0 == form.remote && wanted.1 == form.target;
         let direction = form.direction.clone();
-        let head = form.upto.clone().unwrap_or_else(|| "HEAD".to_owned());
+        let head = form.source.rev();
+        // 推送其他分支时默认的目标是按该分支算出的，不是当前分支的上游。
+        let named = matches!(form.source, PushSource::Branch(_));
         let (Some(root), slot) = (
             self.git.root.clone(),
             Arc::clone(&self.git.transfer_commits),
@@ -1097,8 +1158,8 @@ impl App {
             let target = match (&direction, default) {
                 (Direction::Pull, _) => None,
                 (Direction::Push(PushIntent::Publish(_)), true) => Some(Outgoing::Publish),
-                (Direction::Push(_), true) => Some(Outgoing::Upstream),
-                (Direction::Push(_), false) => Some(Outgoing::To { remote, branch }),
+                (Direction::Push(_), true) if !named => Some(Outgoing::Upstream),
+                (Direction::Push(_), _) => Some(Outgoing::To { remote, branch }),
             };
             let read = tool.ok().map(|git| match target {
                 Some(target) => git.outgoing(&root, target, &head, PUSH_PREVIEW),
@@ -1138,7 +1199,7 @@ impl App {
         chosen.is_some() && chosen == self.git.remotes.get(i).map(String::as_str)
     }
 
-    /// 目录按钮选好了目录：工作树建在它下面，克隆到它下面。
+    /// 目录按钮选好了目录：工作树建在它下面，克隆到它下面，新建的插件目录也建在它下面。
     pub(in crate::app) fn worktree_folder_picked(&mut self, folder: PathBuf) {
         if let Some(dialog) = &mut self.overlays.form_dialog {
             dialog.folder = Some(folder);

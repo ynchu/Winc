@@ -38,7 +38,8 @@ pub enum StatusItem {
     OtherTerminal,
     /// Git 面板的开关（日志在 Git 面板中时在终端开关左边）。
     GitPanel,
-    /// 连接远端主机的按钮（远程模块开着时在终端开关左边）：点击打开主机面板。
+    /// 连接远端主机的按钮（远程模块开着时在终端开关左边）：点击打开主机面板，打开着远端目录时
+    /// 弹出端口转发的菜单。
     Remote,
     /// 设置按钮（始终在最右边）：点击打开设置。
     Settings,
@@ -76,7 +77,7 @@ impl App {
             return self.click_git_panel_button();
         }
         if item == StatusItem::Remote {
-            return self.open_remote_picker();
+            return self.open_remote_status();
         }
         if item == StatusItem::Notices {
             return self.open_notice_history();
@@ -95,7 +96,7 @@ impl App {
             #[cfg(target_os = "macos")]
             crate::macos::check_for_updates(true);
             #[cfg(not(target_os = "macos"))]
-            self.click_update();
+            self.update_now();
             return;
         }
         // 服务器尚未启动时，点击重新弹出启用提示，其他状态弹出服务器菜单。
@@ -104,6 +105,12 @@ impl App {
             && self.reoffer_lsp(id)
         {
             return;
+        }
+        // 只看 Markdown 预览时，开关直接锁定或恢复预览里的编辑。
+        if item == StatusItem::ReadOnly
+            && self.editor.active().is_some_and(|d| d.preview_lockable())
+        {
+            return self.toggle_read_only();
         }
         let Some(&(rect, _)) = self.hits.status.iter().find(|&&(_, i)| i == item) else {
             return;
@@ -173,10 +180,12 @@ impl App {
                 }
             }
             MenuCommand::UseLanguage(i) => {
-                if let Some(&language) = winc_syntax::languages().get(i) {
+                if let Some(&language) = self.editor.languages().get(i) {
                     self.use_language(language);
                     self.update_state(move |state| state.remember_language(language.id));
-                    self.set_extension_language(Some(language));
+                    if winc_syntax::by_id(language.id).is_some() {
+                        self.set_extension_language(Some(language));
+                    }
                 }
             }
             MenuCommand::UsePlainText => {
@@ -186,16 +195,9 @@ impl App {
             MenuCommand::DetectLanguage => {
                 // 先取消扩展名所用的语言，再按文件名识别。
                 self.set_extension_language(None);
-                let name = self
-                    .editor
-                    .active()
-                    .and_then(|d| d.path.as_deref()?.file_name());
-                if let Some(name) = name.and_then(|n| n.to_str()).map(str::to_owned) {
-                    self.use_language(winc_syntax::detect(&name));
-                    // 回到按文件名识别（含首行的 `#!`），现场与备份不再记下语言。
-                    if let Some(doc) = self.editor.active_mut() {
-                        doc.set_language(&name);
-                    }
+                if self.editor.redetect_active_language() {
+                    self.relayout();
+                    self.request_redraw();
                 }
             }
             _ => {}
@@ -358,9 +360,7 @@ impl App {
         if leaves {
             self.set_preview_mode(PreviewMode::Source);
         }
-        if let Some(doc) = self.editor.active_mut() {
-            doc.choose_language(language);
-        }
+        self.editor.choose_active_language(language);
         self.relayout();
         self.request_redraw();
     }
@@ -373,10 +373,10 @@ impl App {
         let name = (self.editor.active())
             .and_then(|doc| winc_editor::file_name(doc.path.as_deref()?))
             .map(String::from);
-        let Some((name, extension)) = name.and_then(|name| {
-            let extension = winc_syntax::unrecognized_extension(&name)?;
-            Some((name, extension))
-        }) else {
+        let Some(extension) = name
+            .as_deref()
+            .and_then(winc_syntax::unrecognized_extension)
+        else {
             return;
         };
         let languages = &mut self.config.extension_languages;
@@ -393,9 +393,7 @@ impl App {
             self.extension_languages_changed();
             self.save_config();
         }
-        if let Some(doc) = self.editor.active_mut() {
-            doc.set_language(&name);
-        }
+        self.editor.redetect_active_language();
     }
 
     /// 按配置 `editor.extensionLanguages` 重新识别语言：没有手动选过语言、扩展名内置规则认不出的
@@ -413,6 +411,12 @@ impl App {
                 doc.set_language(&name);
             }
         }
+        if self.plugins_enabled() {
+            let ids: Vec<_> = self.editor.documents.iter().map(|doc| doc.id).collect();
+            for id in ids {
+                self.editor.refresh_file_association(id);
+            }
+        }
         self.relayout();
         self.request_redraw();
     }
@@ -426,39 +430,6 @@ impl App {
         self.relayout();
         self.ensure_caret_visible();
         self.request_redraw();
-    }
-}
-
-impl App {
-    /// 点击状态栏上的更新提示（macOS 以外的平台）：新版本已经准备好时重新启动，正在下载时不
-    /// 处理，否则开始下载安装。不由应用自己更新的安装改为打开下载页，Arch 包和 Scoop 装的提示用
-    /// 各自的命令更新。
-    #[cfg(not(target_os = "macos"))]
-    fn click_update(&mut self) {
-        use crate::updates::Delivery;
-        use crate::winc::UpdateState;
-        let state = self.link.shared.update_state.borrow().clone();
-        match state {
-            UpdateState::Ready(_) => {
-                crate::updates::restart();
-                self.request_quit();
-            }
-            UpdateState::Downloading(..) => {}
-            _ => match crate::updates::delivery() {
-                Some(Delivery::Download) => {
-                    let page = crate::release_notes::downloads(winc_i18n::locale());
-                    if let Err(e) = crate::system::open_url(page) {
-                        self.notify(
-                            NoticeKind::Error,
-                            t!("preview-markdown-link-open-failed", error = e.to_string()),
-                        );
-                    }
-                }
-                Some(Delivery::Pacman) => self.flash(t!("workspace-status-update-pacman")),
-                Some(Delivery::Scoop) => self.flash(t!("workspace-status-update-scoop")),
-                _ => crate::updates::install(),
-            },
-        }
     }
 }
 

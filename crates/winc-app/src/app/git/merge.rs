@@ -370,11 +370,8 @@ impl App {
             self.unfold_merge_conflicts();
         }
         let name = winc_editor::display_name(&review.path).into_owned();
-        let language = winc_syntax::detect(&name);
         // 差异标签的文字不着色（两栏各自着色）；三栏中间按文件的语言着色。
-        if let Some(doc) = self.editor.documents.iter_mut().find(|d| d.id == id) {
-            doc.set_language(&name);
-        }
+        let language = self.editor.redetect_document_language(id, &name);
         // 换了文件：上一份的逐行追溯不再适用。
         for part in 0..3 {
             self.git.blame.drop_key(Self::merge_blame_key(id, part));
@@ -387,7 +384,9 @@ impl App {
                 path: review.from.clone(),
                 rev: Some(rev.to_owned()),
             };
-            DiffSide::new(title, text, None, language).with_blame(blame)
+            let mut side = DiffSide::new(title, text, None, language).with_blame(blame);
+            side.highlighter = self.editor.highlighter(language);
+            side
         };
         let [first, second] = &review.texts;
         let sides = [
@@ -414,6 +413,9 @@ impl App {
     /// 按编辑区的宽度在三栏审阅与两栏差异之间切换：放得下三栏时从标签上取下两栏差异，放不下
     /// 时交还，不会只剩下合并结果。
     pub(in crate::app) fn fit_merge_review(&mut self) {
+        if self.editor_covered() {
+            return;
+        }
         let fits = self.layout.editor.w >= PANES_WIDTH;
         let active = self.editor.active().map(|d| d.id);
         let Some(panes) = (self.git.merge.panes.as_mut())
@@ -534,6 +536,10 @@ impl App {
     /// 修改不可见的冲突标记，因此光标进入时立即展开。不再显示两侧时展开已折叠的冲突。
     pub(crate) fn sync_merge_panes(&mut self) {
         self.drop_finished_merge_panes();
+        // 被遮住时放不下三栏是暂时的，不因此展开折叠的冲突。
+        if self.editor_covered() {
+            return;
+        }
         if !self.merge_panes_placed() {
             self.unfold_merge_conflicts();
             return;
@@ -698,7 +704,7 @@ impl App {
         doc.unfold_at(conflict.start);
         let pos = doc.text().line_start(conflict.start + 1);
         self.select(pos, pos);
-        self.focus = crate::app::Focus::Editor;
+        self.set_focus(crate::app::Focus::Editor);
     }
 
     /// 审阅三栏中 (`x`, `y`) 落在哪一栏：左 0、结果 1、右 2。

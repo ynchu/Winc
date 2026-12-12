@@ -57,7 +57,7 @@ preview-svg-missing-text-path = 沿路径排列的文字
 preview-markdown-image-alt = 图片
 preview-markdown-diagram-expand = 展开全部
 preview-markdown-diagram-collapse = 收起
-preview-markdown-code-copied = 已复制代码
+preview-markdown-copied = 已复制
 preview-markdown-link-hint = { $key } 单击打开
 preview-markdown-heading-not-found = 未在文档中找到此标题
 preview-markdown-toc-pin = 钉住标题列表
@@ -116,7 +116,7 @@ preview-epub-chapter-damaged = 无法读取「{ $name }」：文件已损坏
 
 ## PDF 预览
 
-preview-pdf-unsupported = 当前系统不支持预览 PDF
+preview-pdf-needs-poppler = 安装 poppler-utils 后才能预览 PDF
 preview-pdf-invalid = 不是有效的 PDF 文件
 preview-pdf-zoom = PDF 缩放 { $zoom }%
 preview-pdf-page = 第 { $page } / { $total } 页
@@ -146,6 +146,9 @@ latex-rc-run = 运行项目中的 latexmkrc…
 preview-slash-heading-1 = 一级标题
 preview-slash-heading-2 = 二级标题
 preview-slash-heading-3 = 三级标题
+preview-slash-heading-4 = 四级标题
+preview-slash-heading-5 = 五级标题
+preview-slash-heading-6 = 六级标题
 preview-slash-bullet = 无序列表
 preview-slash-ordered = 有序列表
 preview-slash-task = 任务列表

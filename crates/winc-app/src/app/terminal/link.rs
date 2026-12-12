@@ -1,6 +1,6 @@
-//! 终端里的链接：按住 ⌘ 时认鼠标所在那一行里的 OSC 8 超链接、网址和存在的文件
-//! （`路径:行:列`，也认不带行号的路径），画下划线；⌘ 单击打开：网址交给系统，文件在
-//! 编辑区打开到那一行那一列，⌘⇧ 单击在文件树里定位。
+//! 终端里的链接：认鼠标所在那一行里的 OSC 8 超链接、网址和存在的文件
+//! （`路径:行:列`，也认不带行号的路径）。停住时提示指向哪里；按住 ⌘ 时画下划线，⌘ 单击打开：
+//! 网址交给系统，文件在编辑区打开到那一行那一列，⌘⇧ 单击在文件树里定位。
 //!
 //! 只看鼠标所在的一行（网址连同折行的相邻行），不扫整屏和回滚缓冲。相对路径按那一行所在的
 //! 命令运行时的目录解析（命令块记着 OSC 7 报的目录），没有块时用 shell 最近报的目录，再没有
@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use super::App;
 use super::blocks::path_from_bytes;
 use super::locate::{locations, position, url_across};
-use super::tab::{TermTab, cells_text};
-use crate::app::NoticeKind;
+use super::tab::{TermTab, cells_text, col_at, logical_text};
+use crate::app::plugins::problems::char_column;
+use crate::app::{Focus, NoticeKind};
 use crate::system;
+use cpui_render::Rect;
 use winc_editor::goto::{self, TargetPos};
 use winc_pty::protocol::Line;
 
@@ -28,9 +30,15 @@ pub(crate) enum Target {
         line: Option<usize>,
         col: Option<usize>,
     },
+    /// 插件问题匹配器认出的文件位置。行号从 1 起，列号是行内从 1 起的 UTF-8 字节数。
+    Problem {
+        path: PathBuf,
+        line: usize,
+        col: Option<usize>,
+    },
 }
 
-/// 按住 ⌘ 时鼠标下的链接。
+/// 鼠标下的链接。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TermLink {
     /// 链接所在的标签。
@@ -210,15 +218,35 @@ fn osc8_at(
     None
 }
 
+/// 终端输出里的路径 `text` 开头的 `~` 换成用户的主目录（提示符里常这样写）；远端的主目录这里
+/// 不知道，不换。
+fn expand_home(root: Option<&Path>, text: &str) -> Option<PathBuf> {
+    let rest = text.strip_prefix('~')?;
+    if !(rest.is_empty() || rest.starts_with(['/', '\\']))
+        || root.is_some_and(winc_backend::is_remote)
+    {
+        return None;
+    }
+    let home = crate::app::workspace::picker::home_dir()?;
+    Some(home.join(rest.trim_start_matches(['/', '\\'])))
+}
+
 /// 第 `line` 行第 `col` 格上的链接。
+///
+/// 不带分隔符和点的词（`src`、`Makefile`）只在 `held`（按住了打开链接的修饰键）时认：不按键时
+/// 鼠标停在任何一个词上都去查它是否存在，且提示会不停地冒出来。
 fn link_at(
     tab: &TermTab,
     line: u64,
     col: usize,
     root: Option<&Path>,
+    held: bool,
     exists: &dyn Fn(&Path, bool) -> bool,
 ) -> Option<(usize, usize, Target)> {
     let text = tab.line(line)?;
+    if let Some(link) = plugin_problem_at(tab, logical_text(text), col) {
+        return Some(link);
+    }
     if let Some(link) = osc8_at(tab, text, col, root) {
         return link;
     }
@@ -234,7 +262,14 @@ fn link_at(
     let found = locations(text, true)
         .into_iter()
         .find(|l| (l.start..l.end).contains(&col))?;
-    let path = in_project(root, PathBuf::from(&found.path))?;
+    let plain = !found.path.contains(['/', '\\', '.']);
+    if plain && !held {
+        return None;
+    }
+    let path = match expand_home(root, &found.path) {
+        Some(home) => home,
+        None => in_project(root, PathBuf::from(&found.path))?,
+    };
     let path = if path.is_absolute() {
         path
     } else {
@@ -264,8 +299,32 @@ fn link_at(
     ))
 }
 
+fn plugin_problem_at(tab: &TermTab, text: &str, col: usize) -> Option<(usize, usize, Target)> {
+    use crate::app::plugins::{problems::resolve_path, program_platform};
+
+    let run = tab.run.as_ref()?;
+    let patterns = &run.plugin.as_ref()?.command.problem_patterns;
+    let problem = patterns.iter().find_map(|pattern| pattern.captures(text))?;
+    let end = col_at(text, text.len());
+    if col >= end {
+        return None;
+    }
+    let cwd = run.working_directory();
+    let path = resolve_path(&cwd, program_platform(Some(&cwd)), problem.file)?;
+    Some((
+        0,
+        end,
+        Target::Problem {
+            path,
+            line: problem.line,
+            col: problem.column,
+        },
+    ))
+}
+
 impl App {
-    /// 鼠标动了或者修饰键变了：按住 ⌘（别的系统上是 Ctrl）、鼠标在网格上时认鼠标下的链接。
+    /// 鼠标动了或者修饰键变了：鼠标在网格上时认鼠标下的链接；按住 ⌘（别的系统上是 Ctrl）时
+    /// 它成为可以点开的链接。
     pub(in crate::app) fn update_terminal_link(&mut self) {
         let held = if cfg!(target_os = "macos") {
             self.pointer.modifiers.super_key()
@@ -276,12 +335,13 @@ impl App {
         let view = self.terminal_view();
         let root = self.editor.root().map(Path::to_path_buf);
         // 吸顶的命令行、折起的那一行底下的字看不见，不认链接。
-        let link = if held && view.contains(x, y) && self.terminal_shows_line(y) {
+        let pointed = if view.contains(x, y) && self.terminal_shows_line(y) {
             self.terminal_point(x, y, false).and_then(|point| {
                 let tab = self.terminal.tab()?;
                 let exists = |path: &Path, numbered| self.terminal_target(path, numbered);
                 let root = root.as_deref();
-                let (start, end, target) = link_at(tab, point.line, point.col, root, &exists)?;
+                let (start, end, target) =
+                    link_at(tab, point.line, point.col, root, held, &exists)?;
                 Some(TermLink {
                     tab: tab.id,
                     line: point.line,
@@ -293,11 +353,48 @@ impl App {
         } else {
             None
         };
+        let link = pointed.clone().filter(|_| held);
+        if pointed != self.terminal.pointed {
+            self.terminal.pointed = pointed;
+            self.request_redraw();
+        }
         if link != self.terminal.link {
             self.terminal.link = link;
             self.update_cursor_icon();
             self.request_redraw();
         }
+    }
+
+    /// 返回悬停提示指向的链接：它在窗口中的范围和指向哪里。
+    ///
+    /// 只在鼠标仍停在链接上时返回：内容滚动之后不再提示原来的链接。
+    pub(crate) fn terminal_link_tip(&self) -> Option<(Rect, String)> {
+        let link = self.terminal.pointed.as_ref()?;
+        let (x, y) = self.pointer.mouse;
+        let point = self.terminal_point(x, y, false)?;
+        let on = point.line == link.line && (link.start..link.end).contains(&point.col);
+        if !on || self.terminal.tab()?.id != link.tab {
+            return None;
+        }
+        let (cell, height) = (self.metrics.terminal_cell, self.fonts.terminal_line_height);
+        let (_, origin) = self.terminal_origin();
+        let top = origin + ((y - origin) / height).floor() * height;
+        let left = self.terminal_grid().x + link.start as f32 * cell;
+        let anchor = Rect::new(left, top, (link.end - link.start) as f32 * cell, height);
+        let (path, line, col) = match &link.target {
+            Target::Url(url) => return Some((anchor, url.clone())),
+            Target::File { path, line, col } => (path, *line, *col),
+            Target::Problem { path, line, col } => (path, Some(*line), *col),
+        };
+        let relative = self.relative_path(path);
+        let mut text = relative.unwrap_or_else(|| path.display().to_string());
+        if let Some(line) = line {
+            text += &format!(":{line}");
+            if let Some(col) = col {
+                text += &format!(":{col}");
+            }
+        }
+        Some((anchor, text))
     }
 
     /// ⌘ 单击：打开鼠标下的链接（`reveal` 为真时文件在文件树里定位）。
@@ -321,13 +418,27 @@ impl App {
                     );
                 }
             }
-            Target::File { path, .. } if reveal || self.is_folder(&path) => {
+            Target::File { path, .. } | Target::Problem { path, .. }
+                if reveal || self.is_folder(&path) =>
+            {
                 self.reveal_path(&path);
             }
             Target::File { path, line, col } => {
                 self.open_path(&path);
                 if let Some(line) = line {
                     self.jump_to(line - 1, col.unwrap_or(1) - 1, 0);
+                }
+            }
+            Target::Problem { path, line, col } => {
+                self.open_path(&path);
+                if self.editor.active().is_some() {
+                    self.set_focus(Focus::Editor);
+                    self.when_loaded(move |app| {
+                        let byte = col.unwrap_or(1) - 1;
+                        let col = (app.editor.active())
+                            .map_or(byte, |doc| char_column(doc.text(), line - 1, byte));
+                        app.go_to(line - 1, col, 0);
+                    });
                 }
             }
         }
